@@ -50,6 +50,45 @@ The mailboxes belong to the group `can` (mode 0660); `qnxuser` is a member.
 
 After changing files in this directory, rebuild with `--clean`.
 
+## With the security policy enforced
+
+`--secpol=secure` builds an image that loads a security policy at boot and
+enforces it; `--policy` names the policy. A complete policy for the x86_64
+VirtualBox image is in [`policy/vbox-x86_64.secpol`](policy/vbox-x86_64.secpol):
+
+```sh
+mkqnximage --extra-dirs=<path to>/can-gsusb/image --type=vbox --arch=x86_64 \
+           --secpol=secure --policy=<path to>/can-gsusb/image/policy/vbox-x86_64.secpol
+```
+
+On that image:
+
+- the drivers run as uid 77 in the type `can_gsusb_t__run`, whose only rule
+  lets them reach the other drivers on the virtual bus; HAM runs in `ham_t`;
+- `canopen-demo` and the tests in [`tests/target`](../tests/target) pass
+  (`test_ham.sh` and `test_vbus.sh`, started with
+  `LAUNCHER="/proc/boot/on -T can_gsusb_t" CAN_GSUSB_ARGS="-I 23 -U 77:77"`);
+- `qnxuser`, a member of the group `can`, can send and receive frames but
+  can neither signal the driver nor start one;
+- a driver started for a unit or a user the policy does not name is refused
+  (`-u 5`, `-U 55:55`), and so is one started from a root login without
+  `on -T can_gsusb_t`;
+- `pidin -f a_n` shows the security type of every process.
+
+A system policy describes one particular image, so for another machine or
+virtual machine type it has to be generated there. That is the usual QNX
+procedure, and the driver needs nothing special for it:
+
+1. build the image with `--secpol=open`, boot it and use everything the
+   final system should be able to do;
+2. save `/dev/secpolgenerate/policy` from the target; it already holds the
+   rules for the drivers and HAM as they were observed;
+3. build again with `--secpol=secure --policy=<that file>`.
+
+The files in [`../policy`](../policy) are the same driver rules written by
+hand, with the reason for each; `vbox-x86_64.secpol` uses them in place of
+the generated ones.
+
 ## What the option adds to the image
 
 - the driver, `qcandump`, `qcansend`, `canopen-node`, `canopen-demo`,

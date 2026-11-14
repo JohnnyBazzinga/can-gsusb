@@ -1,0 +1,800 @@
+# Security policy for the x86_64 VirtualBox image built with
+#
+#     mkqnximage --type=vbox --arch=x86_64 --extra-dirs=<can-gsusb>/image \
+#                --can=vbus --secpol=secure --policy=<this file>
+#
+# How it was made: the same image was built with --secpol=open and booted;
+# the tests in tests/target, canopen-demo and ordinary shell use were run on
+# it; and the policy generator's output (/dev/secpolgenerate/policy) was
+# taken as the rules for the system services and the login types. The rules
+# for can_gsusb_t and ham_t were then replaced by the commented ones from
+# policy/can_gsusb.secpol, policy/can_gsusb_ham.secpol and
+# policy/can_gsusb_vbus.secpol, which are copied at the end of this file.
+#
+# Two changes were made by hand to what the generator produced for the root
+# login (user_root_t): rules recorded when the driver was once started
+# without its type, and when a partition was rewritten from the shell, were
+# removed; and the "reboot" ability, which the generator does not report,
+# was added so that "shutdown" works from a root login.
+#
+# It is a policy for a development image: user_root_t holds what the tests
+# need (signalling and inspecting other processes, starting the driver in
+# its type). For another machine or image type, generate the system part
+# the same way; the three driver files apply unchanged.
+
+# WARNING: Generated rules include some which may represent system or component
+# design issues. Search for WARNING in the output.
+
+# This represents a policy that should allow a system to perform all the
+# same actions as have been observed since the policy generator has been
+# running.
+
+# There have been one or more uses of secpol_resmgr_attach() that can have
+# permissions set for them in the policy. See the mount_point entries at
+# the end.
+
+# Don't want any default abilities
+type default_rules;
+allow default_rules self:ability {};
+
+type can_gsusb_t;
+type can_gsusb_t__run;
+type console2_t;
+type console3_t;
+type console4_t;
+type console_t;
+type default;
+type devb_t;
+type devb_t__run;
+type devc_pty_t;
+type devc_pty_t__run;
+type devc_t;
+type devc_t__run;
+type dhcpcd_t;
+type dumper_t;
+type dumper_t__run;
+type fsevmgr_t;
+type fsevmgr_t__run;
+type ham_t;
+type ham_t__run;
+type io_sock_t;
+type io_sock_t__run;
+type io_usb_t;
+type mqueue_t;
+type mqueue_t__run;
+type pci_server_t;
+type pipe_t;
+type pipe_t__run;
+type qconn_t;
+type random_t;
+type random_t__run;
+type slogger_t;
+type slogger_t__run;
+type sshd_t;
+type sshd_t__privsep;
+type user_qnxuser_t;
+type user_root_t;
+
+ability iofunc/dup allow { root };
+ability vfs/mount-blk allow { root };
+ability vfs/pregrow allow { root };
+ability vfs/relearn allow { root };
+ability vfs/stats-clear allow { root };
+ability vfs/fs-control allow { root };
+ability network/privport allow { root };
+ability network/rawsocket allow { root };
+ability network/reuseport allow { root };
+ability network/ipsec allow { root };
+ability network/admin allow { root };
+ability network/jailroot allow { root nonroot };
+
+# === Rules for type console2_t ============
+allow console2_t self:ability {
+    prot_exec
+    priority:0-253
+    pgrp
+    map_fixed
+};
+
+# === Rules for type console3_t ============
+allow console3_t self:ability {
+    prot_exec
+    priority:0-253
+    pgrp
+    map_fixed
+};
+
+# === Rules for type console4_t ============
+allow console4_t self:ability {
+    prot_exec
+    priority:0-253
+    pgrp
+    map_fixed
+};
+
+# === Rules for type console_t ============
+allow console_t self:ability {
+    prot_exec
+    priority:0-253
+    pgrp
+    map_fixed
+};
+
+# === Rules for type default ============
+allow_link default {
+    /proc/boot/libsecpol.so.1
+};
+
+# === Rules for type devb_t ============
+allow_attach devb_t {
+    mount:/
+    /dev/hd0
+    /dev/hd0t177
+    /dev/hd0t178
+    /dev/hd0t179
+    /boot
+    /system
+    /data
+};
+allow devb_t self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    priority:0-253
+    map_fixed
+};
+allow devb_t self:ability {
+    setuid:20
+    setgid:20
+    mem_lock
+    interrupt:14
+    io:1
+    public_channel
+    channel_connect:slogger_t,pci_server_t,fsevmgr_t
+    settypeid:devb_t__run
+};
+derive_type devb_t run devb_t__run;
+
+# === Rules for type devb_t__run ============
+allow_attach devb_t__run {
+    /boot
+    /system
+    /data
+};
+allow devb_t__run self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    priority:0-253
+    map_fixed
+};
+allow devb_t__run self:ability {
+    setuid:20
+    setgid:20
+};
+
+# === Rules for type devc_pty_t ============
+allow_attach devc_pty_t {
+    /dev/ttyp0
+    /dev/ptyp0
+    /dev/ttyp1
+    /dev/ptyp1
+    /dev/ttyp2
+    /dev/ptyp2
+    /dev/ttyp3
+    /dev/ptyp3
+    /dev/ttyp4
+    /dev/ptyp4
+    /dev/ttyp5
+    /dev/ptyp5
+    /dev/ttyp6
+    /dev/ptyp6
+    /dev/ttyp7
+    /dev/ptyp7
+};
+allow devc_pty_t self:ability {
+    nonroot
+    setuid:37
+    setgid:37
+    pathspace
+    rsrcdbmgr
+    prot_exec
+    priority:0-253
+    map_fixed
+    public_channel
+    channel_connect:slogger_t
+    settypeid:devc_pty_t__run
+};
+derive_type devc_pty_t run devc_pty_t__run;
+
+# === Rules for type devc_pty_t__run ============
+allow devc_pty_t__run self:ability {
+    nonroot
+    priority:0-253
+};
+
+# === Rules for type devc_t ============
+allow_attach devc_t {
+    /dev/con1
+    /dev/con2
+    /dev/con3
+    /dev/con4
+    /dev/kbd
+};
+allow devc_t self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    mem_phys:0-4095,753664-786431
+    prot_exec
+    interrupt:1
+    io:0
+    priority:0-253
+    map_fixed
+    public_channel
+    settypeid:devc_t__run
+};
+derive_type devc_t run devc_t__run;
+
+# === Rules for type devc_t__run ============
+allow devc_t__run self:ability {
+    nonroot
+    priority:0-253
+};
+
+# === Rules for type dhcpcd_t ============
+allow dhcpcd_t self:ability {
+    nonroot
+    spawn
+    fork
+    prot_exec
+    priority:0-253
+    pgrp
+    map_fixed
+    channel_connect:slogger_t,devb_t,random_t,pipe_t,io_sock_t
+    network/privport
+    network/rawsocket
+    network/admin
+    network/jailroot
+};
+allow dhcpcd_t self:ability {
+    setuid:38
+    channel_connect:io_sock_t
+};
+
+# === Rules for type dumper_t ============
+allow_attach dumper_t {
+    dumper+:/proc/dumper
+};
+allow dumper_t self:ability {
+    nonroot
+    pathspace
+    mem_lock
+    prot_exec
+    dumper
+    priority:0-253
+    map_fixed
+    public_channel
+    channel_connect:slogger_t,devb_t
+    settypeid:dumper_t__run
+};
+derive_type dumper_t run dumper_t__run;
+
+# === Rules for type dumper_t__run ============
+allow dumper_t__run self:ability {
+    nonroot
+    priority:0-253
+};
+
+# === Rules for type fsevmgr_t ============
+allow_attach fsevmgr_t {
+    /dev/fsmgr
+    /dev/fsnotify
+};
+allow fsevmgr_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:slogger_t,devb_t
+    settypeid:fsevmgr_t__run
+};
+derive_type fsevmgr_t run fsevmgr_t__run;
+
+# === Rules for type fsevmgr_t__run ============
+allow fsevmgr_t__run self:ability {
+    nonroot
+    channel_connect:devb_t
+};
+
+# === Rules for type io_sock_t ============
+allow_attach io_sock_t {
+    socket+:/dev/socket/1
+    socket+:/dev/socket/2
+    socket+:/dev/socket/28
+    socket+:/dev/socket/17
+    socket+:/dev/socket/38
+    socket+:/dev/socket/27
+    /dev/tun
+    /dev/tap
+    /dev/vmnet
+    mount:/
+    /dev/io-sock
+    /dev/bpf
+    /dev/netmap
+    /dev/pfil
+    /dev/pf
+};
+allow io_sock_t self:ability {
+    nonroot
+    getid
+    pathspace
+    rlimit:14
+    mem_lock
+    prot_exec
+    interrupt:9
+    io:0
+    map_fixed
+    public_channel
+    able_create
+    xprocess_query:33
+    channel_connect:slogger_t,pci_server_t,devb_t,random_t,io_usb_t
+    settypeid:io_sock_t__run
+};
+derive_type io_sock_t run io_sock_t__run;
+
+# === Rules for type io_sock_t__run ============
+allow io_sock_t__run self:ability {
+    nonroot
+    getid
+    channel_connect:devb_t,io_usb_t
+};
+
+# === Rules for type io_usb_t ============
+allow_attach io_usb_t {
+    mount+:/dev/usb/io-usb-otg
+    mount+:/dev/usb/ctrl
+    mount+:/dev/usb/devu-uhci.so
+    mount+:/dev/usb/devu-hcd-ehci.so
+    mount+:/dev/usb/devu-hcd-xhci.so
+};
+allow io_usb_t self:ability {
+    nonroot
+    pathspace
+    # WARNING: Process io-usb-otg mapped sysram addresses 0x3eee7000-0x3eee7fff using MAP_PHYS making it hard to secure
+    # WARNING: Process unknown mapped sysram addresses 0x3eee7000-0x3eee7fff using MAP_PHYS making it hard to secure
+    mem_phys:1055813632-1055817727,4034985984-4035051519
+    prot_exec
+    interrupt:11
+    io:0
+    map_fixed
+    public_channel
+    xprocess_query:44
+    channel_connect:slogger_t,pci_server_t,devb_t
+    xprocess_mem_read:33
+};
+
+# === Rules for type mqueue_t ============
+allow_attach mqueue_t {
+    mqueue:/
+    /dev/mqueue
+};
+allow mqueue_t self:ability {
+    nonroot
+    pathspace
+    confset:19-20,32
+    prot_exec
+    priority:0-253
+    map_fixed
+    public_channel
+    settypeid:mqueue_t__run
+};
+derive_type mqueue_t run mqueue_t__run;
+
+# === Rules for type mqueue_t__run ============
+allow mqueue_t__run self:ability {
+    nonroot
+    priority:0-253
+};
+
+# === Rules for type pci_server_t ============
+allow_attach pci_server_t {
+    all+:/dev/pci/server_id_1
+};
+allow pci_server_t self:ability {
+    nonroot
+    pathspace
+    rsrcdbmgr
+    mem_phys:0-4095,2147483648-2147487743,3758096384-3758100479,4026531840-4026535935
+    mem_lock
+    prot_exec
+    io:0
+    map_fixed
+    public_channel
+    xprocess_query:34
+    channel_connect:slogger_t
+};
+
+# === Rules for type pipe_t ============
+allow_attach pipe_t {
+    pipe:/
+    /dev/pipe
+};
+allow pipe_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    signal:13
+    map_fixed
+    public_channel
+    settypeid:pipe_t__run
+};
+derive_type pipe_t run pipe_t__run;
+
+# === Rules for type pipe_t__run ============
+allow pipe_t__run self:ability {
+    nonroot
+    signal:13
+};
+
+# === Rules for type qconn_t ============
+allow_attach qconn_t {
+    /dev/profiler
+};
+allow qconn_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:devb_t,io_sock_t
+    xprocess_debug:29
+    xprocess_mem_read:0,29
+    network/jailroot
+};
+
+# === Rules for type random_t ============
+allow_attach random_t {
+    /dev/random
+    /dev/urandom
+};
+allow random_t self:ability {
+    nonroot
+    priority:0-253
+    srandom
+    channel_connect:devb_t
+    settypeid:random_t__run
+};
+allow random_t self:ability {
+    setuid:22
+    setgid:22
+    pathspace
+    mem_lock
+    prot_exec
+    map_fixed
+    public_channel
+    channel_connect:slogger_t
+};
+derive_type random_t run random_t__run;
+
+# === Rules for type random_t__run ============
+allow random_t__run self:ability {
+    nonroot
+    priority:0-253
+    srandom
+};
+
+# === Rules for type slogger_t ============
+allow_attach slogger_t {
+    /dev/slog
+    /dev/slog2/notify
+    /dev/slog2/stdout
+    /dev/slog2/stderr
+    /dev/console
+};
+allow slogger_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    priority:0-253
+    map_fixed
+    public_channel
+    xprocess_query:0,37-38,47,1000
+    channel_connect:random_t
+    settypeid:slogger_t__run
+};
+derive_type slogger_t run slogger_t__run;
+
+# === Rules for type slogger_t__run ============
+allow slogger_t__run self:ability {
+    nonroot
+    priority:0-253
+    xprocess_query:0,37-38,47,1000
+    channel_connect:random_t
+};
+
+# === Rules for type sshd_t ============
+allow sshd_t self:ability {
+    nonroot
+    spawn
+    fork
+    prot_exec
+    pgrp
+    map_fixed
+    chroot:0
+    channel_connect:slogger_t,devb_t,random_t,pipe_t,io_sock_t
+    settypeid:sshd_t__privsep,user_root_t,user_qnxuser_t
+    network/privport
+    network/jailroot
+};
+allow sshd_t self:ability {
+    gain_priv:setuid,setgid,xprocess_query,channel_connect
+};
+derive_type sshd_t privsep sshd_t__privsep;
+
+# === Rules for type sshd_t__privsep ============
+allow sshd_t__privsep self:ability {
+    nonroot
+    setuid:15
+    setgid:15
+};
+
+# === Rules for type user_qnxuser_t ============
+allow user_qnxuser_t self:ability {
+    nonroot
+    setuid:1000
+    setgid:77,1000
+    spawn
+    fork
+    prot_exec
+    pgrp
+    map_fixed
+    xprocess_query:0,20-22,24-25,29-30,33-34,37-38,43-44,47-48,77
+    channel_connect:slogger_t,devb_t,pipe_t,io_sock_t,ham_t,can_gsusb_t
+    network/jailroot
+};
+
+# === Rules for type user_root_t ============
+allow user_root_t self:ability {
+    nonroot
+    setuid:0
+    setgid:0
+    fork
+    channel_connect:devb_t,io_sock_t
+    network/jailroot
+};
+allow user_root_t self:ability {
+    setgid:0
+    getid
+    mem_lock
+    spawn
+    prot_exec
+    priority:0-253
+    signal:0,9,15,19,23,25
+    pgrp
+    reboot
+    map_fixed
+    xprocess_query:20-22,24-25,29-30,33-34,37-38,43-44,47-48,77
+    channel_connect:slogger_t,pci_server_t,devc_t,fsevmgr_t,devb_t,random_t,pipe_t,devc_pty_t,dumper_t,io_sock_t,qconn_t,mqueue_t,io_usb_t,ham_t,can_gsusb_t
+    settypeid:can_gsusb_t
+};
+allow user_root_t self:ability {
+    gain_priv:priority,channel_connect,settypeid
+};
+
+# === Mount point permission rules ============
+# These represent uses of secpol_resmgr_attach(). By using mount_point
+# rules you can set the permissions used for these mount points.
+# mount_point ... /dev/console;
+# mount_point ... /dev/pci/server_id_1;
+# mount_point ... /dev/con1;
+# mount_point ... /dev/con2;
+# mount_point ... /dev/con3;
+# mount_point ... /dev/con4;
+# mount_point ... /dev/kbd;
+# mount_point ... /dev/fsmgr;
+# mount_point ... /dev/fsnotify;
+# mount_point ... /dev/random;
+# mount_point ... /dev/socket/1;
+# mount_point ... /dev/socket/2;
+# mount_point ... /dev/socket/28;
+# mount_point ... /dev/socket/17;
+# mount_point ... /dev/socket/38;
+# mount_point ... /dev/socket/27;
+# mount_point ... /dev/tun;
+# mount_point ... /dev/tap;
+# mount_point ... /dev/vmnet;
+# mount_point ... /;
+# mount_point ... /dev/io-sock/;
+# mount_point ... /dev/bpf;
+# mount_point ... /dev/netmap;
+# mount_point ... /dev/pfil;
+# mount_point ... /dev/pf;
+# mount_point ... /proc/ham;
+# mount_point ... /proc/ham/.ctl;
+# mount_point ... /dev/can0/rx0;
+# mount_point ... /dev/can0/tx1;
+# mount_point ... /dev/can1/rx0;
+# mount_point ... /dev/can1/tx1;
+# mount_point ... /dev/can2/rx0;
+# mount_point ... /dev/can2/tx1;
+
+# ===========================================================================
+# Copy of policy/can_gsusb.secpol
+# ===========================================================================
+# Security policy rules for the can-gsusb driver (QNX 8.0 security policy
+# language). Add them to the system policy and start the driver with:
+#
+#     on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77
+#
+# The driver starts in can_gsusb_t, which holds only what start-up needs.
+# When libcan starts the resource manager the process moves to
+# can_gsusb_t__run, which has no rules at all: once it is serving clients
+# the driver holds no privileged abilities and runs as a non-root user.
+#
+# slogger_t and devb_t are the types of the system logger and the block
+# driver in the system policy; use the names your policy gives them.
+#
+# Values to adapt to the system:
+#   /dev/can0   the CAN unit given with -u
+#   23          the interrupt number given with -I (see README, "Event
+#               delivery without an interrupt"); it is detached again
+#               before start-up ends
+#   77          the uid and gid given with -U
+
+
+# Mailbox devices: /dev/can0/rx0, /dev/can0/tx1, ...
+allow_attach can_gsusb_t {
+    /dev/can0/*
+};
+
+# Start-up, still root.
+allow can_gsusb_t self:ability {
+    pathspace                       # attach the mailbox names
+    public_channel                  # the resource manager's channel
+    interrupt:23                    # register the event pulse with libcan
+    setuid:77                       # drop root (-U)
+    setgid:0,77
+    prot_exec                       # dynamic loader
+    map_fixed
+    channel_connect:slogger_t,devb_t
+};
+
+# Start-up, after root is dropped: the one step left is entering the
+# run-time type.
+allow can_gsusb_t self:ability {
+    nonroot
+    settypeid:can_gsusb_t__run
+};
+derive_type can_gsusb_t run can_gsusb_t__run;
+
+# can_gsusb_t__run: intentionally no rules.
+
+# --- Supervision by the High Availability Manager (-H) ---------------------
+#
+# A driver started with -H also needs the rules in can_gsusb_ham.secpol,
+# added to the system policy after this file. They only extend the start-up
+# type: the driver registers with HAM while it is still in can_gsusb_t, and
+# heartbeats and the final detach go through what was opened then, so
+# can_gsusb_t__run still has no rules.
+
+# Clients reach the driver through its channel. Grant this to each type
+# that may use the CAN bus, for example:
+#
+#     allow my_app_t self:ability { nonroot channel_connect:can_gsusb_t };
+#
+# File permissions still apply on top: the mailboxes are owned by the -U
+# user and group with mode 0660.
+
+# ===========================================================================
+# Copy of policy/can_gsusb_ham.secpol
+# ===========================================================================
+# Security policy rules for running can-gsusb under the High Availability
+# Manager (driver option -H). Add them to the system policy after
+# can_gsusb.secpol; the types of both files must be declared before the
+# rules that name them.
+#
+#     on -T ham_t ham
+#     on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77 -H \
+#         -P "/proc/boot/on -T can_gsusb_t"
+#
+# HAM restarts the driver through the launcher given with -P, which puts the
+# new instance back into can_gsusb_t.
+
+
+# --- The driver ---------------------------------------------------------------
+
+# Register with HAM during start-up.
+allow can_gsusb_t self:ability {
+    channel_connect:ham_t
+};
+
+# can_gsusb_t__run: still no rules. When HAM kills a driver that stopped
+# responding, the policy generator reports a refused "priority:253" for
+# this type. It does not need granting: the kill and the restart work
+# without it.
+
+# --- ham itself ---------------------------------------------------------------
+#
+# These are the rules ham needed on the x86_64 virtual machine image the
+# driver is developed on; ham moves itself from ham_t to ham_t__run once it
+# is running. devb_t and dumper_t are the types of the block driver and the
+# core dump service in that image's policy. If your policy already has rules
+# for ham, keep those and add only the settypeid:can_gsusb_t lines (ham was
+# seen restarting the driver from either of its two types). Otherwise treat
+# this as a starting point and check it on your system with the policy
+# generator.
+
+allow_attach ham_t {
+    /proc/ham
+    /proc/ham/.ctl
+};
+
+allow ham_t self:ability {
+    pathspace
+    public_channel
+    mem_lock
+    spawn
+    prot_exec
+    map_fixed
+    priority:0-253
+    signal:9
+    channel_connect:devb_t,dumper_t,ham_t
+    settypeid:ham_t__run
+    settypeid:can_gsusb_t           # restart can-gsusb through 'on -T can_gsusb_t'
+};
+derive_type ham_t run ham_t__run;
+
+allow ham_t__run self:ability {
+    spawn                           # run restart commands
+    prot_exec
+    map_fixed
+    priority:0-253
+    signal:9                        # kill an entity that stopped responding
+    channel_connect:ham_t
+    settypeid:can_gsusb_t           # restart can-gsusb through 'on -T can_gsusb_t'
+};
+
+# Programs that talk to ham (hamctrl, anything that reads /proc/ham) need:
+#
+#     allow my_admin_t self:ability { channel_connect:ham_t };
+
+# ===========================================================================
+# Copy of policy/can_gsusb_vbus.secpol
+# ===========================================================================
+# Security policy rules for can-gsusb drivers on the virtual bus (-t vbus).
+# Add them to the system policy after can_gsusb.secpol. They are not needed
+# for a USB adapter or for the loopback transport.
+#
+# The virtual bus has no hardware: the drivers pass frames to each other
+# with QNX messages. Each driver attaches a name during start-up and
+# connects to the names of the others when it has a frame for them, which
+# can be at any time. That is why, on the virtual bus only, the run-time
+# type can_gsusb_t__run has a rule: it may connect to channels of other
+# can-gsusb drivers, and to nothing else.
+#
+# Values to adapt to the system: one name per CAN unit on the bus (0 to 7),
+# and the mailbox devices of the units other than /dev/can0, which
+# can_gsusb.secpol covers.
+
+allow_attach can_gsusb_t {
+    /dev/name/local/can-gsusb-vbus-0
+    /dev/name/local/can-gsusb-vbus-1
+    /dev/name/local/can-gsusb-vbus-2
+    /dev/can1/*
+    /dev/can2/*
+};
+
+# Reach the other drivers on the bus. A frame may have to go out before the
+# driver has entered its run-time type, hence both types.
+allow can_gsusb_t self:ability {
+    nonroot
+    channel_connect:can_gsusb_t
+};
+allow can_gsusb_t__run self:ability {
+    nonroot
+    channel_connect:can_gsusb_t
+};

@@ -1,0 +1,33 @@
+# Security policy rules for can-gsusb drivers on the virtual bus (-t vbus).
+# Add them to the system policy after can_gsusb.secpol. They are not needed
+# for a USB adapter or for the loopback transport.
+#
+# The virtual bus has no hardware: the drivers pass frames to each other
+# with QNX messages. Each driver attaches a name during start-up and
+# connects to the names of the others when it has a frame for them, which
+# can be at any time. That is why, on the virtual bus only, the run-time
+# type can_gsusb_t__run has a rule: it may connect to channels of other
+# can-gsusb drivers, and to nothing else.
+#
+# Values to adapt to the system: one name per CAN unit on the bus (0 to 7),
+# and the mailbox devices of the units other than /dev/can0, which
+# can_gsusb.secpol covers.
+
+allow_attach can_gsusb_t {
+    /dev/name/local/can-gsusb-vbus-0
+    /dev/name/local/can-gsusb-vbus-1
+    /dev/name/local/can-gsusb-vbus-2
+    /dev/can1/*
+    /dev/can2/*
+};
+
+# Reach the other drivers on the bus. A frame may have to go out before the
+# driver has entered its run-time type, hence both types.
+allow can_gsusb_t self:ability {
+    nonroot
+    channel_connect:can_gsusb_t
+};
+allow can_gsusb_t__run self:ability {
+    nonroot
+    channel_connect:can_gsusb_t
+};

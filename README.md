@@ -144,11 +144,12 @@ echo "[1] 10 w 0x1017 0 u16 500" | canopen-node -u 0 -i 1 -g
 | `src/ha.c` | supervision by the High Availability Manager |
 | `policy/can_gsusb.secpol` | security policy rules for the driver |
 | `policy/can_gsusb_ham.secpol` | additional rules for supervision by `ham` |
+| `policy/can_gsusb_vbus.secpol` | additional rules for the virtual bus |
 | `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
 | `tests/target/` | tests that run on a QNX target |
 | `demo/canopen/` | CANopenNode on the driver: QNX driver layer, node, scripted demo |
-| `image/` | `mkqnximage` extension: driver in the image, started at boot |
+| `image/` | `mkqnximage` extension: driver in the image, started at boot; system policy for secure mode |
 
 ## Running under a security policy
 
@@ -167,12 +168,21 @@ on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77
   already dropped root by then, so while it serves clients it holds no
   privileged abilities.
 
-Checked on the x86_64 VM with the policy enforced (`option restricted`): the
-driver starts, ends up in `can_gsusb_t__run` as uid 77 and passes frames;
-asking for another unit (`-u 5`), another user (`-U 55:55`) or another
-interrupt (`-I 24`) is refused by the kernel and the driver exits with the
-error. The rules cover the loopback transport; the USB transport will need a
-connection to the USB stack added once it has run on hardware.
+Checked on the x86_64 VM with the policy enforced: the driver starts, ends
+up in `can_gsusb_t__run` as uid 77 and passes frames; asking for another
+unit (`-u 5`), another user (`-U 55:55`) or another interrupt (`-I 24`) is
+refused by the kernel and the driver exits with the error.
+
+Two more files extend these rules:
+[`policy/can_gsusb_ham.secpol`](policy/can_gsusb_ham.secpol) for supervision
+by HAM and [`policy/can_gsusb_vbus.secpol`](policy/can_gsusb_vbus.secpol) for
+the virtual bus, where the run-time type gets its only rule: it may connect
+to other can-gsusb drivers. The USB transport will need a connection to the
+USB stack added once it has run on hardware.
+
+[`image/`](image/README.md) builds a complete QNX image that starts the
+driver at boot, and includes a full system policy with which that image runs
+in secure mode.
 
 ## Automatic restart with the High Availability Manager
 
@@ -216,8 +226,8 @@ instance fails during its own start-up, it is not started a third time.
 target with the loopback transport: SIGKILL, SIGSTOP, a held
 resource-manager thread, an idle driver, SIGTERM, and SIGTERM after the
 driver's stderr has gone away. All of them pass on the x86_64 VM, both
-without a security policy and with the policy enforced (`option restricted`,
-`ham` in `ham_t`, the driver in `can_gsusb_t`).
+without a security policy and with a policy enforced (`ham` in `ham_t`, the
+driver in `can_gsusb_t`).
 
 ## Event delivery without an interrupt
 

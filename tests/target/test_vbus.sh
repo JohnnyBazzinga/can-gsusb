@@ -114,9 +114,9 @@ sleep 1
 check "traffic resumes when the peer is back" wait_until 3 has $out.1 "7FF  \[1\]  99"
 
 # Arguments the transport must refuse.
-"$drv" -t vbus -u 1 >/dev/null 2>&1 </dev/null
+$LAUNCHER "$drv" -t vbus -u 1 $CAN_GSUSB_ARGS >/dev/null 2>&1 </dev/null
 check "a second driver on the same unit is refused" test $? != 0
-"$drv" -t vbus -u 9 >/dev/null 2>&1 </dev/null
+$LAUNCHER "$drv" -t vbus -u 9 $CAN_GSUSB_ARGS >/dev/null 2>&1 </dev/null
 check "a unit outside the bus is refused" test $? != 0
 
 stop_all

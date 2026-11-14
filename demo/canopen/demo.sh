@@ -11,6 +11,10 @@
 # bus, /dev/can0 and /dev/can1. If they do not exist the script starts two
 # can-gsusb drivers on the virtual bus and stops them at the end.
 #
+# Environment, for systems with a security policy (as in tests/target):
+#   CAN_GSUSB_ARGS   extra options for the drivers the script starts
+#   LAUNCHER         words to start them with, e.g. "/proc/boot/on -T can_gsusb_t"
+#
 # What happens:
 #   - a CANopen device (node 10) runs on can1
 #   - a gateway (node 1) runs on can0 and is given CiA 309-3 commands:
@@ -35,7 +39,7 @@ count() { grep -c "$2" "$1" 2>/dev/null; }
 wait_for() { n=25; while [ $n -gt 0 ]; do [ -e "$1" ] && return 0; sleep 0.2; n=$((n - 1)); done; return 1; }
 
 start_unit() {
-    can-gsusb -t vbus -u "$1" </dev/null >/dev/null 2>&1 &
+    $LAUNCHER can-gsusb -t vbus -u "$1" $CAN_GSUSB_ARGS </dev/null >/dev/null 2>&1 &
     started="$started $!"
     wait_for /dev/can$1/rx0 || { echo "cannot start can-gsusb for unit $1" >&2; exit 2; }
 }

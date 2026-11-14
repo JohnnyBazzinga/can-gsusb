@@ -78,7 +78,7 @@ install: all demo
 		mkdir -p $(INSTALL_ROOT)/$$arch/usr/bin; \
 		cp $(BUILD)/$$arch/can-gsusb $(addprefix $(BUILD)/$$arch/,$(TOOLS)) $(INSTALL_ROOT)/$$arch/usr/bin/; \
 		cp $(BUILD)/$$arch/canopen-node $(INSTALL_ROOT)/$$arch/usr/bin/; \
-		cp demo/canopen/demo.sh $(INSTALL_ROOT)/$$arch/usr/bin/canopen-demo; \
+		cp demo/canopen/demo.sh $(INSTALL_ROOT)/$$arch/usr/bin/canopen-demo.sh; \
 		echo "installed $$arch binaries in $(INSTALL_ROOT)/$$arch/usr/bin"; \
 	done
 

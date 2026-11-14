@@ -84,7 +84,7 @@ EOF
 [perms=555] bin/qcandump=usr/bin/qcandump
 [perms=555] bin/qcansend=usr/bin/qcansend
 [perms=555] bin/canopen-node=usr/bin/canopen-node
-[perms=555] bin/canopen-demo=usr/bin/canopen-demo
+[perms=555] bin/canopen-demo.sh=usr/bin/canopen-demo.sh
 [perms=555] bin/canctl=bin/canctl
 [perms=555] bin/ham=usr/sbin/ham
 [perms=555] bin/hamctrl=usr/sbin/hamctrl
@@ -110,6 +110,20 @@ EOF
     else
         on_path=/proc/boot/on
     fi
+
+    # canopen-demo starts one more driver, to listen on the bus. It has to
+    # start it the way this image starts drivers.
+    if [ "$OPT_SECPOL" != no ]; then
+        demo_env="LAUNCHER=\"$on_path -T can_gsusb_t\" CAN_GSUSB_ARGS=\"$irq_arg -U $CAN_GSUSB_ID:$CAN_GSUSB_ID\""
+    else
+        demo_env="CAN_GSUSB_ARGS=\"-U $CAN_GSUSB_ID:$CAN_GSUSB_ID\""
+    fi
+    cat >>output/option_files/system_files.opt_can <<EOF
+[perms=555] bin/canopen-demo = {
+#!/bin/sh
+$demo_env exec sh /system/bin/canopen-demo.sh /system/bin
+}
+EOF
 
     # ~50 in the name places this after the USB stack is started.
     start=output/option_files/post_start.~50.opt_can
