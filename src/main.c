@@ -43,7 +43,8 @@ static void usage(FILE *out) {
         "  -h            this help\n"
         "\n"
         "Example: can-gsusb -u 0 -b 250000 -U 100:100\n"
-        "         canctl -u0,rx0 -r      # read a frame\n",
+        "         canctl -u0,rx0 -r      # read a frame\n"
+        "MIDs follow canctl: 11-bit ids in bits 18..28, 29-bit ids in bits 0..28.\n",
         out);
 }
 

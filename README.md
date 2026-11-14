@@ -58,9 +58,13 @@ Without hardware:
 
 ```sh
 can-gsusb -t loopback -u 0 -f -v &
-canctl -u0,tx0 -w 0x123,1,0x11223344   # send a frame
-canctl -u0,rx0 -r                      # it comes back on rx0
+canctl -u0,tx0 -w 0x48C0000,0,hello   # send standard id 0x123 (MID = id << 18)
+canctl -u0,rx0 -r                     # it comes back on rx0
+canctl -u0,rx0 -s                     # statistics
 ```
+
+MIDs follow the `canctl` convention: an 11-bit identifier sits in bits 18..28
+of the MID, a 29-bit identifier in bits 0..28.
 
 With an adapter (the USB stack `io-usb-otg` must be running):
 
@@ -95,8 +99,8 @@ Things that compile but still have to be confirmed on a target:
    its own device.
 2. **Control pipe.** `usbd_open_pipe()` is called with the device descriptor
    to open endpoint 0.
-3. **MID layout.** 11-bit identifiers are placed in bits 18..28 of the MID,
-   following QNX's `can-mcp2515` reference driver.
+3. **USB hot-unplug.** URBs still in flight are released in the removal
+   callback; the exact ordering the USB stack expects is untested.
 
 ## License
 
