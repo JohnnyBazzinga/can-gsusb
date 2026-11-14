@@ -1,0 +1,43 @@
+# can-gsusb build
+#
+#   make            build the driver for x86_64 and aarch64le (needs the QNX SDP 8.0
+#                   environment: `source ~/qnx800/qnxsdp-env.sh`)
+#   make test       build and run the host unit tests (no SDP needed)
+#   make clean
+#
+# Output: build/<arch>/can-gsusb
+
+ARCHS  ?= x86_64 aarch64le
+BUILD  ?= build
+
+SRCS   := $(wildcard src/*.c)
+HDRS   := $(wildcard src/*.h)
+
+# Hardware-independent sources, also compiled natively for the unit tests.
+PORTABLE_SRCS := src/bittiming.c src/gsusb_proto.c src/frame_ring.c
+
+WARNINGS := -Wall -Wextra -Wshadow -Wredundant-decls -Werror
+CFLAGS   ?= -O2 -g
+# Static libcan pulls in the resource-manager and security-policy libraries.
+LIBS     := -lcan -lusbdi -lsecpol -lslog2
+
+.PHONY: all test clean $(ARCHS)
+
+all: $(ARCHS)
+
+$(ARCHS): %: $(BUILD)/%/can-gsusb
+
+$(BUILD)/%/can-gsusb: $(SRCS) $(HDRS)
+	@test -n "$(QNX_HOST)" || { echo "QNX_HOST is not set: source qnxsdp-env.sh first"; exit 1; }
+	@mkdir -p $(dir $@)
+	qcc -Vgcc_nto$* -std=gnu11 $(WARNINGS) $(CFLAGS) -Isrc -o $@ $(SRCS) $(LIBS)
+
+test: $(BUILD)/host/test_main
+	$(BUILD)/host/test_main
+
+$(BUILD)/host/test_main: tests/test_main.c $(PORTABLE_SRCS) $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 $(WARNINGS) -O1 -g -fsanitize=address,undefined -Isrc -o $@ tests/test_main.c $(PORTABLE_SRCS) -lpthread
+
+clean:
+	rm -rf $(BUILD)
