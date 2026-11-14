@@ -30,6 +30,7 @@
 
 #include "driver.h"
 #include "frame_ring.h"
+#include "ha.h"
 #include "log.h"
 #include "mid.h"
 #include "transport.h"
@@ -62,6 +63,7 @@ struct driver {
     unsigned     tx_scan;  /* next TX mailbox to hand to libcan */
 
     /* Waking the resource-manager thread. */
+    atomic_uint event_runs; /* times event_cb() has run; liveness for HAM */
     atomic_int wake_pending;
     int        wake_coid; /* connection to libcan's channel */
     int        wake_prio; /* priority the wake pulse is sent at */
@@ -455,6 +457,7 @@ static CANDEV *event_cb(void *const hdl, const int code) {
     /* Cleared before looking at the queues, so an event that arrives from
      * here on raises a new pulse and is never lost. */
     atomic_store(&d->wake_pending, 0);
+    atomic_fetch_add(&d->event_runs, 1);
     d->stats.total_interrupts++;
     d->stats.sw_receive_q_full += frame_ring_take_dropped(&d->rx_ring);
 
@@ -483,6 +486,14 @@ static CANDEV *event_cb(void *const hdl, const int code) {
 }
 
 /* --- start-up and shutdown ----------------------------------------------- */
+
+/* Liveness probe for HAM: has the resource-manager thread handled an event? */
+static void ha_poke(void *ctx) { wake(ctx); }
+
+static unsigned ha_progress(void *ctx) {
+    driver_t *d = ctx;
+    return atomic_load(&d->event_runs);
+}
 
 static int init_nodes(driver_t *d) {
     CANDEV_INIT init;
@@ -604,7 +615,7 @@ int driver_run(const options_t *opt) {
         if (can_resmgr_create_device(&d->rx[created].cdev) == -1) {
             rc = errno != 0 ? errno : EBUSY;
             LOGE("cannot create mailbox %u under /dev/can%u: %s%s", created, opt->unit, strerror(rc),
-                 rc == EPERM ? " (does the security policy allow this unit?)" : "");
+                 rc == EPERM || rc == EACCES ? " (does the security policy allow this unit?)" : "");
             goto out_devices;
         }
     }
@@ -629,6 +640,20 @@ int driver_run(const options_t *opt) {
 
     rc = d->tp->start(d->tp);
     if (rc != EOK) goto out_devices;
+
+    /*
+     * Registered last, once start-up can no longer fail for a reason a
+     * restart would only repeat, and while still root so that HAM restarts
+     * the driver with the rights start-up needs.
+     */
+    if (opt->ha_restart_cmd != NULL) {
+        const ha_probe_t probe = {.poke = ha_poke, .progress = ha_progress, .ctx = d};
+        char             entity[32];
+
+        snprintf(entity, sizeof(entity), "can-gsusb-%u", opt->unit);
+        rc = ha_start(entity, opt->ha_restart_cmd, &probe);
+        if (rc != EOK) goto out_devices;
+    }
     rc = drop_privileges(d);
     if (rc != EOK) goto out_devices;
 
@@ -636,10 +661,17 @@ int driver_run(const options_t *opt) {
          d->tp->name, opt->mode == CANDEV_MODE_RAW_FRAME ? "raw" : "io", opt->num_rx, opt->num_tx, opt->bitrate);
 
     can_resmgr_start(); /* returns on SIGTERM */
+    /*
+     * Leave HAM's supervision before anything else: from here on the stop
+     * is deliberate, and nothing that goes wrong while tearing down may be
+     * taken for a death to recover from.
+     */
+    ha_stop();
     LOGN("can-gsusb stopping");
     rc = EOK;
 
 out_devices:
+    ha_stop(); /* no-op after a clean stop; a failed start is not restarted either */
     /* The interrupt is already detached; this drops the pulse registration. */
     if (d->iid != -1) can_resmgr_detach_intr(d->iid, PULSE_CODE_EVENT);
     for (unsigned i = 0; i < created; i++) can_resmgr_destroy_device(&d->rx[i].cdev);

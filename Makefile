@@ -3,6 +3,7 @@
 #   make            build the driver for x86_64 and aarch64le (needs the QNX SDP 8.0
 #                   environment: `source ~/qnx800/qnxsdp-env.sh`)
 #   make test       build and run the host unit tests (no SDP needed)
+#                   (tests/target/ holds the tests that run on a QNX target)
 #   make clean
 #
 # Output: build/<arch>/can-gsusb, plus the example clients qcandump and qcansend
@@ -19,7 +20,8 @@ PORTABLE_SRCS := src/bittiming.c src/gsusb_proto.c src/frame_ring.c
 WARNINGS := -Wall -Wextra -Wshadow -Wredundant-decls -Werror
 CFLAGS   ?= -O2 -g
 # Static libcan pulls in the resource-manager and security-policy libraries.
-LIBS     := -lcan -lusbdi -lsecpol -lslog2
+# libham is linked statically so the driver also starts on images without it.
+LIBS     := -lcan -Wl,-Bstatic -lham -Wl,-Bdynamic -lusbdi -lsecpol -lslog2
 
 .PHONY: all test clean $(ARCHS)
 
@@ -27,7 +29,12 @@ all: $(ARCHS)
 
 TOOLS := qcandump qcansend
 
-$(ARCHS): %: $(BUILD)/%/can-gsusb $(addprefix $(BUILD)/%/,$(TOOLS))
+$(ARCHS): %: $(BUILD)/%/can-gsusb $(addprefix $(BUILD)/%/,$(TOOLS)) $(BUILD)/%/holdthread
+
+# Helper for the tests that run on the target (tests/target/).
+$(BUILD)/%/holdthread: tests/target/holdthread.c
+	@mkdir -p $(dir $@)
+	qcc -Vgcc_nto$* -std=gnu11 $(WARNINGS) $(CFLAGS) -o $@ $<
 
 # Example clients: one source file each, no driver code linked in.
 $(BUILD)/x86_64/q%: tools/q%.c tools/canio.h

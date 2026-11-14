@@ -5,6 +5,9 @@
  * can-gsusb: QNX 8.0 CAN driver for gs_usb (candleLight) USB adapters.
  */
 #include <errno.h>
+#include <process.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +41,10 @@ static void usage(FILE *out) {
         "  -q count      frames queued per mailbox (default 64)\n"
         "  -w count      clients that may block on one mailbox (default 16)\n"
         "  -U user       switch to this user after start-up (name or uid:gid)\n"
+        "  -H            supervise with the High Availability Manager (ham must be\n"
+        "                running): restart the driver if it dies or stops responding\n"
+        "  -P launcher   words put in front of the restart command used with -H,\n"
+        "                e.g. \"/proc/boot/on -T can_gsusb_t\" under a security policy\n"
         "  -I irq        interrupt number through which the event pulse is registered\n"
         "                with libcan (default: chosen automatically; never left attached)\n"
         "  -v            more logging; repeat for debug output\n"
@@ -70,6 +77,32 @@ static int parse_vid_pid(const char *text, uint32_t *vid, uint32_t *pid) {
     return 0;
 }
 
+/* Appends `word` to `out`, quoted the way HAM expects if it contains spaces. */
+static int append_word(char *out, size_t size, const char *word) {
+    size_t      used = strlen(out);
+    const char *quote = strchr(word, ' ') != NULL ? "\"" : "";
+    int         n = snprintf(out + used, size - used, "%s%s%s%s", used ? " " : "", quote, word, quote);
+
+    return (n < 0 || (size_t)n >= size - used) ? -1 : 0;
+}
+
+/*
+ * Builds the command line HAM uses to start the driver again: an optional
+ * launcher prefix, the full path of this executable and its arguments.
+ */
+static int build_restart_cmd(char *out, size_t size, const char *prefix, int argc, char *argv[]) {
+    char self[PATH_MAX];
+
+    out[0] = '\0';
+    if (_cmdname(self) == NULL) return -1;
+    if (prefix != NULL && snprintf(out, size, "%s", prefix) >= (int)size) return -1;
+    if (append_word(out, size, self) != 0) return -1;
+    for (int i = 1; i < argc; i++) {
+        if (append_word(out, size, argv[i]) != 0) return -1;
+    }
+    return 0;
+}
+
 void options_defaults(options_t *opt) {
     memset(opt, 0, sizeof(*opt));
     opt->transport = TRANSPORT_GSUSB;
@@ -83,12 +116,14 @@ void options_defaults(options_t *opt) {
 }
 
 int main(int argc, char *argv[]) {
+    static char   restart_cmd[2048];
     options_t     opt;
     unsigned long n;
-    int           c, rc;
+    const char   *ha_prefix = NULL;
+    int           c, rc, ha = 0;
 
     options_defaults(&opt);
-    while ((c = getopt(argc, argv, "t:u:b:s:m:r:x:ed:c:lLq:w:U:I:vfh")) != -1) {
+    while ((c = getopt(argc, argv, "t:u:b:s:m:r:x:ed:c:lLq:w:U:I:HP:vfh")) != -1) {
         int bad = 0;
 
         switch (c) {
@@ -141,6 +176,12 @@ int main(int argc, char *argv[]) {
             case 'U':
                 opt.user = optarg;
                 break;
+            case 'H':
+                ha = 1;
+                break;
+            case 'P':
+                ha_prefix = optarg;
+                break;
             case 'I':
                 if ((bad = parse_uint(optarg, 0, 4095, &n)) == 0) opt.event_irq = (int)n;
                 break;
@@ -170,6 +211,23 @@ int main(int argc, char *argv[]) {
         opt.num_rx = 1;
         opt.num_tx = 1;
     }
+
+    if (ha) {
+        if (build_restart_cmd(restart_cmd, sizeof(restart_cmd), ha_prefix, argc, argv) != 0) {
+            fprintf(stderr, "can-gsusb: cannot build the restart command line for -H\n");
+            return EXIT_FAILURE;
+        }
+        opt.ha_restart_cmd = restart_cmd;
+    } else if (ha_prefix != NULL) {
+        fprintf(stderr, "can-gsusb: -P only makes sense together with -H\n");
+        return EXIT_FAILURE;
+    }
+
+    /*
+     * The terminal or pipe behind stderr may go away while the driver keeps
+     * running; a log line written to it must not kill the driver.
+     */
+    signal(SIGPIPE, SIG_IGN);
 
     rc = log_init(opt.verbosity, opt.foreground);
     if (rc != 0) fprintf(stderr, "can-gsusb: slog2 unavailable (%s), logging to stderr\n", strerror(rc));

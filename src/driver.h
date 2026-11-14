@@ -30,6 +30,8 @@ typedef struct options {
     int         foreground;   /* also log to stderr */
     int         event_irq;    /* interrupt number used to register the event
                                  pulse with libcan, -1 = pick automatically */
+    const char *ha_restart_cmd; /* command line HAM restarts the driver with,
+                                   or NULL when HAM supervision is off */
 } options_t;
 
 void options_defaults(options_t *opt);
