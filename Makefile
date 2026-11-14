@@ -2,6 +2,7 @@
 #
 #   make            build the driver for x86_64 and aarch64le (needs the QNX SDP 8.0
 #                   environment: `source ~/qnx800/qnxsdp-env.sh`)
+#   make install    copy the binaries to build/stage/<arch>/usr/bin, for mkqnximage
 #   make test       build and run the host unit tests (no SDP needed)
 #                   (tests/target/ holds the tests that run on a QNX target)
 #   make clean
@@ -23,7 +24,7 @@ CFLAGS   ?= -O2 -g
 # libham is linked statically so the driver also starts on images without it.
 LIBS     := -lcan -Wl,-Bstatic -lham -Wl,-Bdynamic -lusbdi -lsecpol -lslog2
 
-.PHONY: all test clean $(ARCHS)
+.PHONY: all install test clean $(ARCHS)
 
 all: $(ARCHS)
 
@@ -49,6 +50,17 @@ $(BUILD)/%/can-gsusb: $(SRCS) $(HDRS)
 	@test -n "$(QNX_HOST)" || { echo "QNX_HOST is not set: source qnxsdp-env.sh first"; exit 1; }
 	@mkdir -p $(dir $@)
 	qcc -Vgcc_nto$* -std=gnu11 $(WARNINGS) $(CFLAGS) -Isrc -o $@ $(SRCS) $(LIBS)
+
+# Installs into a staging tree laid out like $QNX_TARGET, which mkqnximage
+# can use as a repository (see image/README.md).
+INSTALL_ROOT ?= $(BUILD)/stage
+
+install: all
+	@for arch in $(ARCHS); do \
+		mkdir -p $(INSTALL_ROOT)/$$arch/usr/bin; \
+		cp $(BUILD)/$$arch/can-gsusb $(addprefix $(BUILD)/$$arch/,$(TOOLS)) $(INSTALL_ROOT)/$$arch/usr/bin/; \
+		echo "installed $$arch binaries in $(INSTALL_ROOT)/$$arch/usr/bin"; \
+	done
 
 test: $(BUILD)/host/test_main
 	$(BUILD)/host/test_main

@@ -1,0 +1,167 @@
+#!/bin/bash
+# Copyright 2026 can-gsusb contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# mkqnximage option script: adds the can-gsusb driver to an image and starts
+# it at boot under the High Availability Manager. Use it with
+#
+#     mkqnximage --extra-dirs=<can-gsusb>/image --can=loopback ...
+#
+# The driver binaries are looked up like any other target file, so the
+# directory `make install` writes to has to be one of the --repos
+# directories (the default --repos includes $QNX_STAGE_nto).
+
+. ${TOOL_DIR}/functions
+
+# User and group the driver runs as; the group is also created as "can".
+CAN_GSUSB_ID=77
+
+function brief()
+{
+    echo "--can=[no|loopback|gsusb]"
+}
+
+function help()
+{
+    brief
+    cat <<EOF
+    Include the can-gsusb CAN driver and start it at boot as /dev/can0, supervised
+    by the High Availability Manager, which restarts it if it dies or hangs.
+    'loopback' needs no hardware: frames sent on /dev/can0/tx1 come back on
+    /dev/can0/rx0. 'gsusb' uses a gs_usb (candleLight) USB adapter and requires
+    --usb=yes. With --secpol the driver runs in the security type can_gsusb_t and
+    HAM in ham_t. Members of the group 'can' may use the CAN devices.
+
+    The default is loopback.
+EOF
+}
+
+function validate()
+{
+    if [ "$OPT_CAN" != no -a "$OPT_CAN" != loopback -a "$OPT_CAN" != gsusb ]; then
+        echo "--can must be one of no, loopback or gsusb"
+        exit 1
+    fi
+    if [ "$OPT_CAN" = no ]; then
+        exit 0
+    fi
+    if [ "$OPT_CAN" = gsusb -a "$OPT_USB" != yes ]; then
+        echo "--can=gsusb requires --usb=yes"
+        exit 1
+    fi
+    check_dependency usr/bin/can-gsusb \
+        "--can: can-gsusb for $OPT_ARCH not found. Run 'make install' in the can-gsusb directory and add its build/stage directory to --repos (or set QNX_STAGE_nto to it)" || exit 1
+    check_dependency usr/sbin/ham \
+        '--can option requires the "QNX SDP High Availability Framework" package' || exit 1
+    check_dependency bin/canctl \
+        '--can option requires the package that provides the canctl utility' || exit 1
+    exit 0
+}
+
+function configure()
+{
+    rm -f output/option_files/*.opt_can
+    if [ "$OPT_CAN" = no ]; then
+        exit 0
+    fi
+
+    cat >output/option_files/uids.opt_can <<EOF
+#define __CAN_GSUSB_ID__  $CAN_GSUSB_ID
+EOF
+
+    cat >output/option_files/group_file.opt_can <<EOF
+can::$CAN_GSUSB_ID:qnxuser
+EOF
+
+    cat >output/option_files/system_files.opt_can <<EOF
+#############################################
+### CAN driver and High Availability Manager (opt_can)
+#############################################
+[perms=555] bin/can-gsusb=usr/bin/can-gsusb
+[perms=555] bin/qcandump=usr/bin/qcandump
+[perms=555] bin/qcansend=usr/bin/qcansend
+[perms=555] bin/canctl=bin/canctl
+[perms=555] bin/ham=usr/sbin/ham
+[perms=555] bin/hamctrl=usr/sbin/hamctrl
+lib/libham.so.2=usr/lib/libham.so.2
+EOF
+
+    # The driver registers its event pulse through an interrupt number that
+    # a security policy has to name. On the x86_64 virtual machines it is 23;
+    # elsewhere the driver picks one itself (see the README, "Event delivery
+    # without an interrupt").
+    irq_arg=
+    if [ "$OPT_SECPOL" != no -a "$OPT_ARCH" = x86_64 ]; then
+        irq_arg="-I 23"
+    fi
+    if [ "$OPT_CAN" = loopback ]; then
+        transport_arg="-t loopback"
+    else
+        transport_arg="-t gsusb"
+    fi
+
+    # HAM restarts the driver through 'on', which it needs by full path.
+    if [ "$OPT_UNION" = no ]; then
+        on_path=/ifs/on
+    else
+        on_path=/proc/boot/on
+    fi
+
+    # ~50 in the name places this after the USB stack is started.
+    start=output/option_files/post_start.~50.opt_can
+    cat >$start <<EOF
+# CAN: the High Availability Manager, then the driver under its supervision
+START_P(ham_t) ham
+waitfor /proc/ham
+EOF
+    if [ "$OPT_CAN" = gsusb -a "$OPT_SECPOL" != no ]; then
+        cat >>$start <<EOF
+setfacl -m user:__CAN_GSUSB_ID__:rw /dev/usb/io-usb-otg
+EOF
+    fi
+    cat >>$start <<EOF
+START_P(can_gsusb_t) can-gsusb $transport_arg -u 0 $irq_arg DROPROOT_NP(__CAN_GSUSB_ID__) -H SUBST_P(-P "$on_path -T can_gsusb_t")
+EOF
+    if [ "$OPT_CAN" = loopback ]; then
+        cat >>$start <<EOF
+waitfor /dev/can0/rx0
+EOF
+    fi
+
+    if [ "$OPT_SECPOL" != no ]; then
+        # Uses of privileges the policy generator should always put in the
+        # policy, although they only happen when HAM has to recover a driver
+        # that stopped responding.
+        cat >output/option_files/secpolused.opt_can <<EOF
+type can_gsusb_t;
+type ham_t;
+type ham_t__run;
+
+allow ham_t self:ability {
+    spawn
+    signal:9
+    settypeid:can_gsusb_t
+};
+allow ham_t__run self:ability {
+    spawn
+    signal:9
+    settypeid:can_gsusb_t
+};
+EOF
+    fi
+
+    exit 0
+}
+
+case "$1" in
+    brief)
+        brief;;
+    help)
+        help;;
+    validate)
+        validate;;
+    configure)
+        configure;;
+    default)
+        echo loopback;;
+esac

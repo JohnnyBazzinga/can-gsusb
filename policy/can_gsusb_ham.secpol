@@ -31,8 +31,10 @@ allow can_gsusb_t self:ability {
 # driver is developed on; ham moves itself from ham_t to ham_t__run once it
 # is running. devb_t and dumper_t are the types of the block driver and the
 # core dump service in that image's policy. If your policy already has rules
-# for ham, keep those and add only the settypeid line. Otherwise treat this
-# as a starting point and check it on your system with the policy generator.
+# for ham, keep those and add only the settypeid:can_gsusb_t lines (ham was
+# seen restarting the driver from either of its two types). Otherwise treat
+# this as a starting point and check it on your system with the policy
+# generator.
 
 allow_attach ham_t {
     /proc/ham
@@ -50,6 +52,7 @@ allow ham_t self:ability {
     signal:9
     channel_connect:devb_t,dumper_t,ham_t
     settypeid:ham_t__run
+    settypeid:can_gsusb_t           # restart can-gsusb through 'on -T can_gsusb_t'
 };
 derive_type ham_t run ham_t__run;
 
