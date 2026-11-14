@@ -6,11 +6,12 @@
  *
  * libcan owns the resource manager under /dev/can<unit>/ and runs it on a
  * single thread. It calls back here to transmit, to answer devctls and to
- * handle "interrupts". A USB adapter has no interrupt line, so frames
- * arrive on libusbdi threads instead. They are parked in a ring and the
- * resource-manager thread is woken with the same pulse libcan would get
- * from an interrupt (see wake()). All libcan queues are therefore touched
- * from the resource-manager thread only, as the DDK requires.
+ * handle "interrupts". A USB adapter has no interrupt line: frames arrive
+ * on libusbdi threads instead. They are parked in a ring and the
+ * resource-manager thread is woken with a pulse that libcan treats exactly
+ * like an interrupt (see "event delivery" below). All libcan queues are
+ * therefore touched from the resource-manager thread only, as the DDK
+ * requires.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/neutrino.h>
+#include <sys/procfs.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -61,12 +63,9 @@ struct driver {
     unsigned     tx_scan;  /* next TX mailbox to hand to libcan */
 
     /* Waking the resource-manager thread. */
-    atomic_int      wake_pending;
-    pthread_mutex_t wake_lock;
-    int             wake_coid; /* connection to libcan's channel, -1 until open */
-    int             wake_deferred;
-    pthread_t       wake_thread;
-    int             wake_thread_started;
+    atomic_int wake_pending;
+    int        wake_coid; /* connection to libcan's channel */
+    int        wake_prio; /* priority the wake pulse is sent at */
 
     /* Touched from the resource-manager thread only. */
     /* can_dcmd.h reuses the name CAN_DEVCTL_ERROR for a devctl command
@@ -85,17 +84,83 @@ static uint32_t now_us(void) {
 
 static int is_rx(const can_node_t *node) { return node->cdev.devtype == CANDEV_TYPE_RX; }
 
-/* --- waking the resource-manager thread ---------------------------------- */
+/* --- event delivery -------------------------------------------------------
+ *
+ * libcan runs event_cb() when a pulse with a registered code arrives on its
+ * channel. The only way the DDK offers to register a code is
+ * can_resmgr_attach_intr(), which also attaches a hardware interrupt. This
+ * driver has none, so it does three things at start-up:
+ *
+ *  1. finds libcan's channel: the one channel this process gains across
+ *     can_resmgr_init() (find_new_channel());
+ *  2. connects to it, so that any thread can send it a pulse;
+ *  3. registers its pulse code through can_resmgr_attach_intr() and at once
+ *     detaches the interrupt again, keeping only the pulse registration
+ *     (register_event_pulse()).
+ *
+ * From then on wake() is this driver's "interrupt".
+ */
 
-static void send_wake_pulse(driver_t *d) {
-    struct sched_param sp;
-    int                policy;
+#define MAX_CHANNELS 32
 
-    if (pthread_getschedparam(pthread_self(), &policy, &sp) != 0) sp.sched_priority = 10;
-    if (MsgSendPulse(d->wake_coid, sp.sched_priority, PULSE_CODE_EVENT, 0) == -1) {
-        /* Let the next event try again instead of waiting on a lost pulse. */
-        atomic_store(&d->wake_pending, 0);
+/* Lists the channel ids of this process. Returns how many, or -1. */
+static int list_channels(int *chids, int max) {
+    struct {
+        procfs_channel first;
+        procfs_channel more[MAX_CHANNELS - 1];
+    } buf;
+    procfs_channel *ch = &buf.first;
+    int             fd, n = 0;
+
+    fd = open("/proc/self/as", O_RDONLY | O_CLOEXEC);
+    if (fd == -1) return -1;
+    if (devctl(fd, DCMD_PROC_CHANNELS, &buf, sizeof(buf), &n) != EOK) n = -1;
+    close(fd);
+    if (n > MAX_CHANNELS) n = MAX_CHANNELS;
+    for (int i = 0; i < n && i < max; i++) chids[i] = (int)ch[i].chid;
+    return n;
+}
+
+/* Returns the channel present now that is not in `before`, or -1. */
+static int find_new_channel(const int *before, int nbefore) {
+    int now[MAX_CHANNELS];
+    int n = list_channels(now, MAX_CHANNELS);
+    int found = -1;
+
+    for (int i = 0; i < n; i++) {
+        int known = 0;
+        for (int j = 0; j < nbefore; j++) known |= (before[j] == now[i]);
+        if (known) continue;
+        if (found != -1) return -1; /* more than one new channel: cannot tell them apart */
+        found = now[i];
     }
+    return found;
+}
+
+/*
+ * Registers PULSE_CODE_EVENT with libcan. `irq` is only a vehicle for the
+ * registration: the interrupt is detached before this returns. With
+ * irq == -1 the highest interrupt number the kernel accepts is used.
+ */
+static int register_event_pulse(driver_t *d, int irq) {
+    int first = irq >= 0 ? irq : 255;
+    int last = irq >= 0 ? irq : 0;
+
+    for (int candidate = first; candidate >= last; candidate--) {
+        int iid = can_resmgr_attach_intr(d, candidate, PULSE_CODE_EVENT);
+        if (iid == -1) continue;
+        /* Undo a mask the kernel applied if the interrupt fired meanwhile. */
+        (void)InterruptUnmask(candidate, iid);
+        if (InterruptDetach(iid) == -1) {
+            LOGE("cannot detach interrupt %d again: %s", candidate, strerror(errno));
+            return errno;
+        }
+        d->iid = iid;
+        LOGI("event pulse registered (through interrupt %d, now detached)", candidate);
+        return EOK;
+    }
+    LOGE("libcan accepted no interrupt number for the event pulse%s", irq >= 0 ? "" : " (0..255 tried)");
+    return ENOTSUP;
 }
 
 /*
@@ -104,44 +169,10 @@ static void send_wake_pulse(driver_t *d) {
  */
 static void wake(driver_t *d) {
     if (atomic_exchange(&d->wake_pending, 1)) return;
-    pthread_mutex_lock(&d->wake_lock);
-    if (d->wake_coid >= 0) {
-        send_wake_pulse(d);
-    } else {
-        d->wake_deferred = 1;
+    if (MsgSendPulse(d->wake_coid, d->wake_prio, PULSE_CODE_EVENT, 0) == -1) {
+        /* Let the next event try again instead of waiting on a lost pulse. */
+        atomic_store(&d->wake_pending, 0);
     }
-    pthread_mutex_unlock(&d->wake_lock);
-}
-
-/*
- * libcan does not expose its channel, but any file descriptor opened on one
- * of its devices is a connection to that channel, and pulses can be sent
- * over it. The open() has to come from another thread because the resource
- * manager must be running to answer it.
- */
-static void *wake_thread_main(void *arg) {
-    driver_t *d = arg;
-    char      path[64];
-    int       fd = -1;
-
-    snprintf(path, sizeof(path), "/dev/can%u/rx0", d->opt.unit);
-    for (int attempt = 0; attempt < 500; attempt++) {
-        fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd != -1 || (errno != ENOENT && errno != EAGAIN)) break;
-        usleep(10 * 1000);
-    }
-    if (fd == -1) {
-        LOGE("cannot open %s to deliver events: %s", path, strerror(errno));
-        return NULL;
-    }
-    pthread_mutex_lock(&d->wake_lock);
-    d->wake_coid = fd;
-    if (d->wake_deferred) {
-        d->wake_deferred = 0;
-        send_wake_pulse(d);
-    }
-    pthread_mutex_unlock(&d->wake_lock);
-    return NULL;
 }
 
 /* --- transport events (any thread) --------------------------------------- */
@@ -517,8 +548,10 @@ int driver_run(const options_t *opt) {
     driver_t                *d = &drv;
     static const transport_events_t events = {.rx = on_rx, .tx_ready = on_tx_ready, .link = on_link};
     transport_cfg_t          cfg;
-    unsigned                 total;
-    int                      rc;
+    struct sched_param       sp;
+    int                      channels_before[MAX_CHANNELS];
+    int                      nbefore, chid, policy, rc;
+    unsigned                 total, created = 0;
 
     memset(d, 0, sizeof(*d));
     d->opt = *opt;
@@ -529,7 +562,6 @@ int driver_run(const options_t *opt) {
 
     rc = frame_ring_init(&d->rx_ring, RX_RING_FRAMES);
     if (rc != 0) return rc;
-    pthread_mutex_init(&d->wake_lock, NULL);
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.bitrate = opt->bitrate;
@@ -548,6 +580,13 @@ int driver_run(const options_t *opt) {
         goto out_ring;
     }
 
+    nbefore = list_channels(channels_before, MAX_CHANNELS);
+    if (nbefore < 0) {
+        rc = errno;
+        LOGE("cannot list this process's channels: %s", strerror(rc));
+        goto out_transport;
+    }
+
     d->funcs.transmit = transmit_cb;
     d->funcs.devctl = devctl_cb;
     d->funcs.event_handler = event_cb;
@@ -558,37 +597,38 @@ int driver_run(const options_t *opt) {
     }
     rc = init_nodes(d);
     if (rc != EOK) goto out_resmgr;
-    for (unsigned i = 0; i < total; i++) {
-        if (can_resmgr_create_device(&d->rx[i].cdev) != 0) {
-            LOGE("cannot create /dev/can%u mailbox %u (is another driver using unit %u?)", opt->unit, i, opt->unit);
+    for (; created < total; created++) {
+        /* Returns the resource manager link id, or -1 on failure. */
+        if (can_resmgr_create_device(&d->rx[created].cdev) == -1) {
+            LOGE("cannot create /dev/can%u mailbox %u (is another driver using unit %u?)", opt->unit, created,
+                 opt->unit);
             rc = EBUSY;
-            goto out_resmgr;
+            goto out_devices;
         }
     }
 
-    /*
-     * Register the event pulse with libcan. _NTO_INTR_SPARE is the kernel's
-     * placeholder interrupt that never fires, so the pulse only ever comes
-     * from wake().
-     */
-    d->iid = can_resmgr_attach_intr(d, (int)_NTO_INTR_SPARE, PULSE_CODE_EVENT);
-    if (d->iid == -1) {
-        rc = errno;
-        LOGE("cannot register the event pulse with libcan: %s", strerror(rc));
+    chid = find_new_channel(channels_before, nbefore);
+    if (chid == -1) {
+        LOGE("cannot identify libcan's channel");
+        rc = ENOTSUP;
         goto out_devices;
     }
+    d->wake_coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+    if (d->wake_coid == -1) {
+        rc = errno;
+        LOGE("cannot connect to libcan's channel: %s", strerror(rc));
+        goto out_devices;
+    }
+    /* Events are handled at the priority the driver was started with. */
+    d->wake_prio = pthread_getschedparam(pthread_self(), &policy, &sp) == 0 ? sp.sched_priority : 10;
+
+    rc = register_event_pulse(d, opt->event_irq);
+    if (rc != EOK) goto out_devices;
 
     rc = d->tp->start(d->tp);
-    if (rc != EOK) goto out_intr;
+    if (rc != EOK) goto out_devices;
     rc = drop_privileges(d);
-    if (rc != EOK) goto out_intr;
-
-    rc = pthread_create(&d->wake_thread, NULL, wake_thread_main, d);
-    if (rc != 0) {
-        LOGE("cannot start the event thread: %s", strerror(rc));
-        goto out_intr;
-    }
-    d->wake_thread_started = 1;
+    if (rc != EOK) goto out_devices;
 
     LOGN("can-gsusb started: /dev/can%u, %s transport, %s mode, %u rx / %u tx mailboxes, %u bit/s", opt->unit,
          d->tp->name, opt->mode == CANDEV_MODE_RAW_FRAME ? "raw" : "io", opt->num_rx, opt->num_tx, opt->bitrate);
@@ -597,22 +637,18 @@ int driver_run(const options_t *opt) {
     LOGN("can-gsusb stopping");
     rc = EOK;
 
-out_intr:
-    can_resmgr_detach_intr(d->iid, PULSE_CODE_EVENT);
 out_devices:
-    for (unsigned i = 0; i < total; i++) can_resmgr_destroy_device(&d->rx[i].cdev);
+    /* The interrupt is already detached; this drops the pulse registration. */
+    if (d->iid != -1) can_resmgr_detach_intr(d->iid, PULSE_CODE_EVENT);
+    for (unsigned i = 0; i < created; i++) can_resmgr_destroy_device(&d->rx[i].cdev);
 out_resmgr:
     can_resmgr_fini();
-    if (d->wake_thread_started) {
-        /* The resource manager is gone, so a pending open() has returned. */
-        pthread_join(d->wake_thread, NULL);
-        if (d->wake_coid >= 0) close(d->wake_coid);
-    }
 out_transport:
+    /* Stops the transport threads before the connection they use goes away. */
     d->tp->destroy(d->tp);
+    if (d->wake_coid != -1) ConnectDetach(d->wake_coid);
     free(d->rx);
 out_ring:
-    pthread_mutex_destroy(&d->wake_lock);
     frame_ring_destroy(&d->rx_ring);
     return rc;
 }

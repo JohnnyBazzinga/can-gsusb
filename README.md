@@ -8,9 +8,11 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 `/dev/can<unit>/`, usable with the standard `canctl` utility and the
 `CAN_DEVCTL_*` API, without a HAT or an SPI controller.
 
-> **Status: early development.** The code builds for x86_64 and aarch64le and
-> the hardware-independent parts are unit-tested on the host. The driver has
-> **not yet been run on a QNX target**. See [Open points](#open-points).
+> **Status: early development.** The driver runs on QNX 8.0 x86_64 with the
+> loopback transport: frames written with `canctl` are read back, blocking
+> readers are woken, I/O-mode filters route by MID, and shutdown is clean.
+> The USB transport builds but has **not yet been run against an adapter**.
+> See [Open points](#open-points).
 
 ## How it works
 
@@ -58,10 +60,16 @@ Without hardware:
 
 ```sh
 can-gsusb -t loopback -u 0 -f -v &
-canctl -u0,tx0 -w 0x48C0000,0,hello   # send standard id 0x123 (MID = id << 18)
+canctl -u0,tx1 -w 0x48C0000,0,hello   # send standard id 0x123 (MID = id << 18)
 canctl -u0,rx0 -r                     # it comes back on rx0
 canctl -u0,rx0 -s                     # statistics
+canctl -u0,rx0 -i                     # bit timing and mode
 ```
+
+Mailboxes are numbered in one sequence, receive first: in raw mode the
+devices are `rx0` and `tx1`; with `-m io -r 2 -x 1` they are `rx0`, `rx1`
+and `tx2`. `canctl` appends a terminating NUL to the data string, so a
+string of up to seven characters fits in one classic CAN frame.
 
 MIDs follow the `canctl` convention: an 11-bit identifier sits in bits 18..28
 of the MID, a 29-bit identifier in bits 0..28.
@@ -88,19 +96,36 @@ mailbox mode, listen-only, adapter selection by `vid:pid`).
 | `src/mid.h` | CAN identifier ↔ QNX MID conversion |
 | `tests/test_main.c` | host unit tests |
 
+## Event delivery without an interrupt
+
+`libcan` runs a driver's `event_handler()` when a pulse with a registered
+code arrives on its channel, and the only registration call the CAN DDK
+offers, `can_resmgr_attach_intr()`, also attaches a hardware interrupt. A USB
+adapter has none. At start-up the driver therefore:
+
+1. finds `libcan`'s channel, as the one channel the process gains across
+   `can_resmgr_init()` (`DCMD_PROC_CHANNELS` on `/proc/self/as`);
+2. connects to that channel so that the USB threads can send it a pulse;
+3. registers its pulse code through `can_resmgr_attach_intr()` and
+   immediately detaches the interrupt again with `InterruptDetach()`, so no
+   interrupt stays attached while the driver runs.
+
+The interrupt number used in step 3 is chosen automatically (the highest one
+the kernel accepts) or set with `-I`. This relies on `libcan` keeping the
+pulse registration after the interrupt is detached, which holds on SDP 8.0
+but is not a documented guarantee. Two alternatives were tried and do not
+work on QNX 8.0: `_NTO_INTR_SPARE` is rejected by the kernel, and a resource
+manager cannot open its own device to obtain a connection.
+
 ## Open points
 
-Things that compile but still have to be confirmed on a target:
+Still to be confirmed on hardware:
 
-1. **Event delivery.** `libcan` documents events only for hardware
-   interrupts. The driver registers its pulse with
-   `can_resmgr_attach_intr()` on `_NTO_INTR_SPARE` (an interrupt that never
-   fires) and sends that pulse itself over a connection obtained by opening
-   its own device.
-2. **Control pipe.** `usbd_open_pipe()` is called with the device descriptor
+1. **Control pipe.** `usbd_open_pipe()` is called with the device descriptor
    to open endpoint 0.
-3. **USB hot-unplug.** URBs still in flight are released in the removal
+2. **USB hot-unplug.** URBs still in flight are released in the removal
    callback; the exact ordering the USB stack expects is untested.
+3. **aarch64le.** Everything so far ran on x86_64 only.
 
 ## License
 

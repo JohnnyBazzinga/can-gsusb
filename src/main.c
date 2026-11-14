@@ -38,12 +38,14 @@ static void usage(FILE *out) {
         "  -q count      frames queued per mailbox (default 64)\n"
         "  -w count      clients that may block on one mailbox (default 16)\n"
         "  -U user       switch to this user after start-up (name or uid:gid)\n"
+        "  -I irq        interrupt number through which the event pulse is registered\n"
+        "                with libcan (default: chosen automatically; never left attached)\n"
         "  -v            more logging; repeat for debug output\n"
         "  -f            also log to stderr\n"
         "  -h            this help\n"
         "\n"
         "Example: can-gsusb -u 0 -b 250000 -U 100:100\n"
-        "         canctl -u0,rx0 -r      # read a frame\n"
+        "         canctl -u0,rx0 -r      # read a frame (raw mode devices: rx0, tx1)\n"
         "MIDs follow canctl: 11-bit ids in bits 18..28, 29-bit ids in bits 0..28.\n",
         out);
 }
@@ -77,6 +79,7 @@ void options_defaults(options_t *opt) {
     opt->bitrate = 500000;
     opt->msgq_size = 64;
     opt->waitq_size = 16;
+    opt->event_irq = -1;
 }
 
 int main(int argc, char *argv[]) {
@@ -85,7 +88,7 @@ int main(int argc, char *argv[]) {
     int           c, rc;
 
     options_defaults(&opt);
-    while ((c = getopt(argc, argv, "t:u:b:s:m:r:x:ed:c:lLq:w:U:vfh")) != -1) {
+    while ((c = getopt(argc, argv, "t:u:b:s:m:r:x:ed:c:lLq:w:U:I:vfh")) != -1) {
         int bad = 0;
 
         switch (c) {
@@ -137,6 +140,9 @@ int main(int argc, char *argv[]) {
                 break;
             case 'U':
                 opt.user = optarg;
+                break;
+            case 'I':
+                if ((bad = parse_uint(optarg, 0, 4095, &n)) == 0) opt.event_irq = (int)n;
                 break;
             case 'v':
                 opt.verbosity++;

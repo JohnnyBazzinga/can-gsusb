@@ -28,6 +28,8 @@ typedef struct options {
     const char *user;         /* "uid:gid" or "name" to switch to, or NULL */
     int         verbosity;
     int         foreground;   /* also log to stderr */
+    int         event_irq;    /* interrupt number used to register the event
+                                 pulse with libcan, -1 = pick automatically */
 } options_t;
 
 void options_defaults(options_t *opt);
