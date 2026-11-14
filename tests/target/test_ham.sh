@@ -13,8 +13,9 @@
 #
 # Environment:
 #   CAN_GSUSB_ARGS   extra driver options, e.g. "-I 23 -U 77:77"
-#   LAUNCHER         words to start the driver with, e.g. "on -T can_gsusb_t";
-#                    also passed to the driver as its restart prefix (-P)
+#   LAUNCHER         words to start the driver with, with a full path, e.g.
+#                    "/proc/boot/on -T can_gsusb_t"; also passed to the
+#                    driver as its restart prefix (-P)
 
 dir=${1:-$(dirname "$0")}
 drv=$dir/can-gsusb

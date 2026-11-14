@@ -1,0 +1,68 @@
+# Security policy rules for running can-gsusb under the High Availability
+# Manager (driver option -H). Add them to the system policy after
+# can_gsusb.secpol; the types of both files must be declared before the
+# rules that name them.
+#
+#     on -T ham_t ham
+#     on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77 -H \
+#         -P "/proc/boot/on -T can_gsusb_t"
+#
+# HAM restarts the driver through the launcher given with -P, which puts the
+# new instance back into can_gsusb_t.
+
+type ham_t;
+type ham_t__run;
+
+# --- The driver ---------------------------------------------------------------
+
+# Register with HAM during start-up.
+allow can_gsusb_t self:ability {
+    channel_connect:ham_t
+};
+
+# can_gsusb_t__run: still no rules. When HAM kills a driver that stopped
+# responding, the policy generator reports a refused "priority:253" for
+# this type. It does not need granting: the kill and the restart work
+# without it.
+
+# --- ham itself ---------------------------------------------------------------
+#
+# These are the rules ham needed on the x86_64 virtual machine image the
+# driver is developed on; ham moves itself from ham_t to ham_t__run once it
+# is running. devb_t and dumper_t are the types of the block driver and the
+# core dump service in that image's policy. If your policy already has rules
+# for ham, keep those and add only the settypeid line. Otherwise treat this
+# as a starting point and check it on your system with the policy generator.
+
+allow_attach ham_t {
+    /proc/ham
+    /proc/ham/.ctl
+};
+
+allow ham_t self:ability {
+    pathspace
+    public_channel
+    mem_lock
+    spawn
+    prot_exec
+    map_fixed
+    priority:0-253
+    signal:9
+    channel_connect:devb_t,dumper_t,ham_t
+    settypeid:ham_t__run
+};
+derive_type ham_t run ham_t__run;
+
+allow ham_t__run self:ability {
+    spawn                           # run restart commands
+    prot_exec
+    map_fixed
+    priority:0-253
+    signal:9                        # kill an entity that stopped responding
+    channel_connect:ham_t
+    settypeid:can_gsusb_t           # restart can-gsusb through 'on -T can_gsusb_t'
+};
+
+# Programs that talk to ham (hamctrl, anything that reads /proc/ham) need:
+#
+#     allow my_admin_t self:ability { channel_connect:ham_t };

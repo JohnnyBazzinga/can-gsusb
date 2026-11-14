@@ -48,6 +48,14 @@ derive_type can_gsusb_t run can_gsusb_t__run;
 
 # can_gsusb_t__run: intentionally no rules.
 
+# --- Supervision by the High Availability Manager (-H) ---------------------
+#
+# A driver started with -H also needs the rules in can_gsusb_ham.secpol,
+# added to the system policy after this file. They only extend the start-up
+# type: the driver registers with HAM while it is still in can_gsusb_t, and
+# heartbeats and the final detach go through what was opened then, so
+# can_gsusb_t__run still has no rules.
+
 # Clients reach the driver through its channel. Grant this to each type
 # that may use the CAN bus, for example:
 #

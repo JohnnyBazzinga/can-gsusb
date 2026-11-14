@@ -60,7 +60,9 @@ int ha_start(const char *entity, const char *restart_cmd, const ha_probe_t *p) {
     if (entity_handle == NULL) {
         rc = errno;
         LOGE("cannot register with the High Availability Manager as '%s': %s%s", entity, strerror(rc),
-             rc == EBADF || rc == ENOENT ? " (is ham running?)" : "");
+             rc == EBADF || rc == ENOENT   ? " (is ham running?)"
+             : rc == EPERM || rc == EACCES ? " (does the security policy let the driver connect to ham?)"
+                                           : "");
         return rc;
     }
 

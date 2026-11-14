@@ -11,6 +11,8 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > **Status: early development.** The driver runs on QNX 8.0 x86_64 with the
 > loopback transport: frames written with `canctl` are read back, blocking
 > readers are woken, I/O-mode filters route by MID, and shutdown is clean.
+> It runs as a non-root user under an enforced security policy and is
+> restarted by the High Availability Manager when it dies or hangs.
 > The USB transport builds but has **not yet been run against an adapter**.
 > See [Open points](#open-points).
 
@@ -112,9 +114,12 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
 | `src/bittiming.c` | bit-timing calculation (host-testable) |
 | `src/frame_ring.c` | frame queue between threads (host-testable) |
 | `src/mid.h` | CAN identifier ↔ QNX MID conversion |
+| `src/ha.c` | supervision by the High Availability Manager |
 | `policy/can_gsusb.secpol` | security policy rules for the driver |
+| `policy/can_gsusb_ham.secpol` | additional rules for supervision by `ham` |
 | `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
+| `tests/target/` | tests that run on a QNX target |
 
 ## Running under a security policy
 
@@ -139,6 +144,51 @@ asking for another unit (`-u 5`), another user (`-U 55:55`) or another
 interrupt (`-I 24`) is refused by the kernel and the driver exits with the
 error. The rules cover the loopback transport; the USB transport will need a
 connection to the USB stack added once it has run on hardware.
+
+## Automatic restart with the High Availability Manager
+
+With `-H` the driver places itself under the supervision of the QNX High
+Availability Manager (`ham` must be running):
+
+```sh
+ham
+can-gsusb -u 0 -b 500000 -U 100:100 -H
+```
+
+- **The process dies**, for whatever reason: HAM starts it again with the
+  same command line.
+- **The process is alive but no longer serves clients:** a heartbeat thread
+  sends the resource-manager thread the same pulse that frame delivery uses
+  and reports a heartbeat to HAM only if that pulse was handled. When the
+  heartbeats stop, HAM kills the process, and the rule above restarts it.
+  This catches a blocked resource-manager thread, not only a dead process.
+- **The driver is stopped on purpose** (SIGTERM): it leaves supervision
+  before doing anything else and is not restarted.
+
+`-P` puts words in front of the restart command, starting with a full path
+because HAM does not search `PATH`. Under a security policy the restarted
+driver has to enter its type again:
+
+```sh
+on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77 -H -P "/proc/boot/on -T can_gsusb_t"
+```
+
+The security policy rules for this are in
+[`policy/can_gsusb_ham.secpol`](policy/can_gsusb_ham.secpol), which also
+holds example rules for `ham` itself. The driver only needs to reach `ham`
+while it starts; its run-time type still has no rules.
+
+The driver registers with HAM as the last step of start-up, so a driver that
+cannot start (wrong option, unit already in use) is reported once instead of
+being restarted in a loop. The other side of that choice: if a *restarted*
+instance fails during its own start-up, it is not started a third time.
+
+[`tests/target/test_ham.sh`](tests/target/test_ham.sh) runs these cases on a
+target with the loopback transport: SIGKILL, SIGSTOP, a held
+resource-manager thread, an idle driver, SIGTERM, and SIGTERM after the
+driver's stderr has gone away. All of them pass on the x86_64 VM, both
+without a security policy and with the policy enforced (`option restricted`,
+`ham` in `ham_t`, the driver in `can_gsusb_t`).
 
 ## Event delivery without an interrupt
 

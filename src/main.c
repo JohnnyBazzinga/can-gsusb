@@ -44,7 +44,8 @@ static void usage(FILE *out) {
         "  -H            supervise with the High Availability Manager (ham must be\n"
         "                running): restart the driver if it dies or stops responding\n"
         "  -P launcher   words put in front of the restart command used with -H,\n"
-        "                e.g. \"/proc/boot/on -T can_gsusb_t\" under a security policy\n"
+        "                starting with a full path, e.g. \"/proc/boot/on -T can_gsusb_t\"\n"
+        "                under a security policy\n"
         "  -I irq        interrupt number through which the event pulse is registered\n"
         "                with libcan (default: chosen automatically; never left attached)\n"
         "  -v            more logging; repeat for debug output\n"
@@ -213,6 +214,11 @@ int main(int argc, char *argv[]) {
     }
 
     if (ha) {
+        if (ha_prefix != NULL && ha_prefix[0] != '/') {
+            /* HAM starts the command as given; it does not search PATH. */
+            fprintf(stderr, "can-gsusb: the -P launcher must start with a full path, e.g. /proc/boot/on\n");
+            return EXIT_FAILURE;
+        }
         if (build_restart_cmd(restart_cmd, sizeof(restart_cmd), ha_prefix, argc, argv) != 0) {
             fprintf(stderr, "can-gsusb: cannot build the restart command line for -H\n");
             return EXIT_FAILURE;
