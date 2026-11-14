@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * A transport moves CAN frames between the driver core and a CAN
- * controller. Two exist: `gsusb` (a USB adapter through io-usb-otg) and
- * `loopback` (no hardware; every transmitted frame is received back).
+ * controller. Three exist: `gsusb` (a USB adapter through io-usb-otg),
+ * `loopback` (no hardware; every transmitted frame is received back) and
+ * `vbus` (no hardware; a virtual bus between driver instances).
  */
 #ifndef CAN_GSUSB_TRANSPORT_H
 #define CAN_GSUSB_TRANSPORT_H
@@ -29,6 +30,7 @@ typedef struct transport_cfg {
     uint32_t sample_point; /* tenths of a percent, 0 = default */
     int      listen_only;
     int      hw_loopback;  /* controller-internal loopback, if supported */
+    unsigned unit;         /* CAN unit number of this driver instance */
     unsigned channel;      /* channel index on a multi-channel adapter */
     uint32_t usb_vid;      /* 0 = any known adapter */
     uint32_t usb_pid;
@@ -65,5 +67,9 @@ struct transport {
 /* Each returns NULL with errno set on failure. */
 transport_t *transport_loopback_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx);
 transport_t *transport_gsusb_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx);
+transport_t *transport_vbus_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx);
+
+/* Bit-timing limits of the imaginary controller behind loopback and vbus. */
+const bt_const_t *transport_virtual_limits(void);
 
 #endif

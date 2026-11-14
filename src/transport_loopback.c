@@ -29,6 +29,8 @@ static const bt_const_t LOOPBACK_LIMITS = {
     .brp_inc = 1,
 };
 
+const bt_const_t *transport_virtual_limits(void) { return &LOOPBACK_LIMITS; }
+
 typedef struct loopback {
     transport_t        base;
     transport_events_t ev;

@@ -580,15 +580,24 @@ int driver_run(const options_t *opt) {
     cfg.sample_point = opt->sample_point;
     cfg.listen_only = opt->listen_only;
     cfg.hw_loopback = opt->hw_loopback;
+    cfg.unit = opt->unit;
     cfg.channel = opt->channel;
     cfg.usb_vid = opt->usb_vid;
     cfg.usb_pid = opt->usb_pid;
-    d->tp = opt->transport == TRANSPORT_LOOPBACK ? transport_loopback_create(&cfg, &events, d)
-                                                 : transport_gsusb_create(&cfg, &events, d);
+    switch (opt->transport) {
+        case TRANSPORT_LOOPBACK:
+            d->tp = transport_loopback_create(&cfg, &events, d);
+            break;
+        case TRANSPORT_VBUS:
+            d->tp = transport_vbus_create(&cfg, &events, d);
+            break;
+        default:
+            d->tp = transport_gsusb_create(&cfg, &events, d);
+            break;
+    }
     if (d->tp == NULL) {
         rc = errno;
-        LOGE("cannot create the %s transport: %s", opt->transport == TRANSPORT_LOOPBACK ? "loopback" : "gsusb",
-             strerror(rc));
+        LOGE("cannot create the transport: %s", strerror(rc));
         goto out_ring;
     }
 

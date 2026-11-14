@@ -18,28 +18,31 @@ CAN_GSUSB_ID=77
 
 function brief()
 {
-    echo "--can=[no|loopback|gsusb]"
+    echo "--can=[no|vbus|loopback|gsusb]"
 }
 
 function help()
 {
     brief
     cat <<EOF
-    Include the can-gsusb CAN driver and start it at boot as /dev/can0, supervised
-    by the High Availability Manager, which restarts it if it dies or hangs.
-    'loopback' needs no hardware: frames sent on /dev/can0/tx1 come back on
-    /dev/can0/rx0. 'gsusb' uses a gs_usb (candleLight) USB adapter and requires
-    --usb=yes. With --secpol the driver runs in the security type can_gsusb_t and
-    HAM in ham_t. Members of the group 'can' may use the CAN devices.
+    Include the can-gsusb CAN driver and start it at boot, supervised by the
+    High Availability Manager, which restarts it if it dies or hangs.
+    'vbus' needs no hardware: two drivers, /dev/can0 and /dev/can1, share a
+    virtual bus, so what is sent on one is received on the other. 'loopback'
+    needs no hardware either: frames sent on /dev/can0/tx1 come back on
+    /dev/can0/rx0. 'gsusb' uses a gs_usb (candleLight) USB adapter as /dev/can0
+    and requires --usb=yes. With --secpol the driver runs in the security type
+    can_gsusb_t and HAM in ham_t. Members of the group 'can' may use the CAN
+    devices.
 
-    The default is loopback.
+    The default is vbus.
 EOF
 }
 
 function validate()
 {
-    if [ "$OPT_CAN" != no -a "$OPT_CAN" != loopback -a "$OPT_CAN" != gsusb ]; then
-        echo "--can must be one of no, loopback or gsusb"
+    if [ "$OPT_CAN" != no -a "$OPT_CAN" != vbus -a "$OPT_CAN" != loopback -a "$OPT_CAN" != gsusb ]; then
+        echo "--can must be one of no, vbus, loopback or gsusb"
         exit 1
     fi
     if [ "$OPT_CAN" = no ]; then
@@ -94,10 +97,9 @@ EOF
     if [ "$OPT_SECPOL" != no -a "$OPT_ARCH" = x86_64 ]; then
         irq_arg="-I 23"
     fi
-    if [ "$OPT_CAN" = loopback ]; then
-        transport_arg="-t loopback"
-    else
-        transport_arg="-t gsusb"
+    units=0
+    if [ "$OPT_CAN" = vbus ]; then
+        units="0 1"
     fi
 
     # HAM restarts the driver through 'on', which it needs by full path.
@@ -119,14 +121,18 @@ EOF
 setfacl -m user:__CAN_GSUSB_ID__:rw /dev/usb/io-usb-otg
 EOF
     fi
-    cat >>$start <<EOF
-START_P(can_gsusb_t) can-gsusb $transport_arg -u 0 $irq_arg DROPROOT_NP(__CAN_GSUSB_ID__) -H SUBST_P(-P "$on_path -T can_gsusb_t")
-EOF
-    if [ "$OPT_CAN" = loopback ]; then
+    for unit in $units; do
         cat >>$start <<EOF
-waitfor /dev/can0/rx0
+START_P(can_gsusb_t) can-gsusb -t $OPT_CAN -u $unit $irq_arg DROPROOT_NP(__CAN_GSUSB_ID__) -H SUBST_P(-P "$on_path -T can_gsusb_t")
 EOF
-    fi
+        # With an adapter the devices appear whether or not it is plugged in,
+        # but nothing is gained by holding up the boot for them.
+        if [ "$OPT_CAN" != gsusb ]; then
+            cat >>$start <<EOF
+waitfor /dev/can$unit/rx0
+EOF
+        fi
+    done
 
     if [ "$OPT_SECPOL" != no ]; then
         # Uses of privileges the policy generator should always put in the
@@ -163,5 +169,5 @@ case "$1" in
     configure)
         configure;;
     default)
-        echo loopback;;
+        echo vbus;;
 esac

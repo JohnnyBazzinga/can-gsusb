@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <sys/can_dcmd.h>
 
-typedef enum { TRANSPORT_GSUSB, TRANSPORT_LOOPBACK } transport_kind_t;
+typedef enum { TRANSPORT_GSUSB, TRANSPORT_LOOPBACK, TRANSPORT_VBUS } transport_kind_t;
 
 typedef struct options {
     transport_kind_t transport;

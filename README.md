@@ -11,6 +11,7 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > **Status: early development.** The driver runs on QNX 8.0 x86_64 with the
 > loopback transport: frames written with `canctl` are read back, blocking
 > readers are woken, I/O-mode filters route by MID, and shutdown is clean.
+> Two drivers on the virtual bus transport exchange frames with each other.
 > It runs as a non-root user under an enforced security policy and is
 > restarted by the High Availability Manager when it dies or hangs.
 > The USB transport builds but has **not yet been run against an adapter**.
@@ -68,6 +69,18 @@ canctl -u0,rx0 -s                     # statistics
 canctl -u0,rx0 -i                     # bit timing and mode
 ```
 
+Two interfaces wired to each other, still without hardware: every driver
+started with `-t vbus` is a node on one virtual bus, built on QNX message
+passing between the driver processes. A frame sent through one unit is
+received by the others and not by the sender, as on a real bus:
+
+```sh
+can-gsusb -t vbus -u 0 &
+can-gsusb -t vbus -u 1 &
+qcandump /dev/can1/rx0 &
+qcansend /dev/can0/tx1 123#DEADBEEF   # shows up on can1
+```
+
 Mailboxes are numbered in one sequence, receive first: in raw mode the
 devices are `rx0` and `tx1`; with `-m io -r 2 -x 1` they are `rx0`, `rx1`
 and `tx2`. `canctl` appends a terminating NUL to the data string, so a
@@ -109,7 +122,8 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
 |---|---|
 | `src/core.c` | `libcan` callbacks, event delivery, devctls, privilege drop |
 | `src/transport_gsusb.c` | gs_usb adapter over `libusbdi` |
-| `src/transport_loopback.c` | virtual controller |
+| `src/transport_loopback.c` | virtual controller in loopback |
+| `src/transport_vbus.c` | virtual bus between driver instances |
 | `src/gsusb_proto.c` | gs_usb wire format (host-testable) |
 | `src/bittiming.c` | bit-timing calculation (host-testable) |
 | `src/frame_ring.c` | frame queue between threads (host-testable) |
@@ -120,6 +134,7 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
 | `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
 | `tests/target/` | tests that run on a QNX target |
+| `image/` | `mkqnximage` extension: driver in the image, started at boot |
 
 ## Running under a security policy
 

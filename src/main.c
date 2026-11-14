@@ -24,8 +24,11 @@ static void usage(FILE *out) {
         "\n"
         "Usage: can-gsusb [options]\n"
         "\n"
-        "  -t transport  gsusb (default) or loopback (no hardware; frames sent\n"
-        "                on tx mailboxes come back on rx mailboxes)\n"
+        "  -t transport  gsusb (default): a USB adapter\n"
+        "                loopback: no hardware; frames sent on tx mailboxes come\n"
+        "                back on rx mailboxes\n"
+        "                vbus: no hardware; all drivers started with -t vbus and\n"
+        "                different units (0 to 7) share one virtual bus\n"
         "  -u unit       CAN unit number; devices appear under /dev/can<unit>/ (default 0)\n"
         "  -b bitrate    bus bit rate in bit/s (default 500000)\n"
         "  -s permille   sample point in tenths of a percent (default 875)\n"
@@ -131,6 +134,7 @@ int main(int argc, char *argv[]) {
             case 't':
                 if (strcmp(optarg, "gsusb") == 0) opt.transport = TRANSPORT_GSUSB;
                 else if (strcmp(optarg, "loopback") == 0) opt.transport = TRANSPORT_LOOPBACK;
+                else if (strcmp(optarg, "vbus") == 0) opt.transport = TRANSPORT_VBUS;
                 else bad = 1;
                 break;
             case 'u':
