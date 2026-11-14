@@ -132,35 +132,52 @@ static void *rx_main(void *arg) {
 static void drop_peer(vbus_t *vb, unsigned unit) {
     name_close(vb->peer_coid[unit]);
     vb->peer_coid[unit] = -1;
-    vb->peer_retry_at[unit] = now_ns() + VBUS_RETRY_NS;
+}
+
+/* Returns 1 if the peer is connected, looking for it first if allowed. */
+static int connect_peer(vbus_t *vb, unsigned unit, int ignore_retry_time) {
+    char name[32];
+
+    if (vb->peer_coid[unit] != -1) return 1;
+    if (!ignore_retry_time && now_ns() < vb->peer_retry_at[unit]) return 0;
+    peer_name(name, sizeof(name), unit);
+    vb->peer_coid[unit] = name_open(name, 0);
+    if (vb->peer_coid[unit] == -1) {
+        vb->peer_retry_at[unit] = now_ns() + VBUS_RETRY_NS;
+        return 0;
+    }
+    LOGI("vbus: connected to unit %u", unit);
+    return 1;
 }
 
 static void deliver(vbus_t *vb, const gcan_frame_t *frame) {
     vbus_msg_t msg = {.type = VBUS_MSG_FRAME, .subtype = 0, .magic = VBUS_MAGIC, .frame = *frame};
 
     for (unsigned unit = 0; unit < VBUS_MAX_UNITS; unit++) {
-        uint64_t limit = VBUS_SEND_LIMIT_NS;
-
         if (unit == vb->unit) continue;
-        if (vb->peer_coid[unit] == -1) {
-            char name[32];
+        /*
+         * A connection to a peer that has been restarted fails on first
+         * use. The new instance may already be there, so look for it once
+         * straight away instead of losing this frame to it.
+         */
+        for (int attempt = 0; attempt < 2; attempt++) {
+            uint64_t limit = VBUS_SEND_LIMIT_NS;
+            int      err;
 
-            if (now_ns() < vb->peer_retry_at[unit]) continue;
-            peer_name(name, sizeof(name), unit);
-            vb->peer_coid[unit] = name_open(name, 0);
-            if (vb->peer_coid[unit] == -1) {
-                vb->peer_retry_at[unit] = now_ns() + VBUS_RETRY_NS;
-                continue;
-            }
-            LOGI("vbus: connected to unit %u", unit);
-        }
-        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &limit, NULL);
-        if (MsgSend(vb->peer_coid[unit], &msg, sizeof(msg), NULL, 0) == -1) {
-            LOGI("vbus: unit %u is gone (%s)", unit, strerror(errno));
+            if (!connect_peer(vb, unit, attempt > 0)) break;
+            TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &limit, NULL);
+            if (MsgSend(vb->peer_coid[unit], &msg, sizeof(msg), NULL, 0) != -1) break;
+            err = errno;
+            LOGI("vbus: lost unit %u (%s)", unit, strerror(err));
             drop_peer(vb, unit);
-            pthread_mutex_lock(&vb->lock);
-            vb->tx_errors++;
-            pthread_mutex_unlock(&vb->lock);
+            if (err == ETIMEDOUT || attempt > 0) {
+                /* Stuck, or failing again: leave it alone for a while. */
+                vb->peer_retry_at[unit] = now_ns() + VBUS_RETRY_NS;
+                pthread_mutex_lock(&vb->lock);
+                vb->tx_errors++;
+                pthread_mutex_unlock(&vb->lock);
+                break;
+            }
         }
     }
 }

@@ -116,6 +116,19 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
    899.156789  18DAF110  [2]  02 10
 ```
 
+## CANopen on top of the driver
+
+[`demo/canopen`](demo/canopen) runs the CANopenNode protocol stack on the
+driver: a CANopen device on one interface, and on the other a gateway that
+takes CiA 309-3 commands (NMT master, SDO client). `demo.sh` plays an
+exchange between the two on the virtual bus and checks the result.
+
+```sh
+git submodule update --init && make demo
+canopen-node -u 1 -i 10 &                        # device, node 10, on can1
+echo "[1] 10 w 0x1017 0 u16 500" | canopen-node -u 0 -i 1 -g
+```
+
 ## Layout
 
 | Path | Contents |
@@ -134,6 +147,7 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
 | `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
 | `tests/target/` | tests that run on a QNX target |
+| `demo/canopen/` | CANopenNode on the driver: QNX driver layer, node, scripted demo |
 | `image/` | `mkqnximage` extension: driver in the image, started at boot |
 
 ## Running under a security policy

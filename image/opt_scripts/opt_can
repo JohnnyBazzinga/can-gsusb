@@ -83,6 +83,8 @@ EOF
 [perms=555] bin/can-gsusb=usr/bin/can-gsusb
 [perms=555] bin/qcandump=usr/bin/qcandump
 [perms=555] bin/qcansend=usr/bin/qcansend
+[perms=555] bin/canopen-node=usr/bin/canopen-node
+[perms=555] bin/canopen-demo=usr/bin/canopen-demo
 [perms=555] bin/canctl=bin/canctl
 [perms=555] bin/ham=usr/sbin/ham
 [perms=555] bin/hamctrl=usr/sbin/hamctrl

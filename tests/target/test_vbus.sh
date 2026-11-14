@@ -108,7 +108,6 @@ check "the surviving driver still answers" answers
 
 start_unit 1
 wait_until 5 test -e /dev/can1/rx0
-sleep 1
 "$dir/qcandump" -n 1 /dev/can1/rx0 >$out.1 2>&1 </dev/null &
 sleep 1
 "$dir/qcansend" /dev/can0/tx1 7FF#99
@@ -137,15 +136,21 @@ else
 fi
 check "two supervised drivers start" wait_until 5 test -e /proc/ham/can-gsusb-1/death/restart
 wait_until 5 both_up
+"$dir/qcandump" -n 1 /dev/can1/rx0 >$out.1 2>&1 </dev/null &
+sleep 1
+"$dir/qcansend" /dev/can0/tx1 455#01
+check "frame between the supervised drivers" wait_until 3 has $out.1 "455  \[1\]  01"
+# Unit 0 now holds a connection to unit 1. When unit 1 is killed and
+# restarted while the bus is idle, the next frame from unit 0 must still
+# reach the new instance.
 old=$(unit_pid 1)
 kill -9 "$old"
 restarted() { p=$(unit_pid 1); [ -n "$p" ] && [ "$p" != "$old" ] && [ -e /dev/can1/rx0 ]; }
 check "HAM restarts the killed node" wait_until 10 restarted
-sleep 1
 "$dir/qcandump" -n 1 /dev/can1/rx0 >$out.1 2>&1 </dev/null &
 sleep 1
 "$dir/qcansend" /dev/can0/tx1 456#AB
-check "traffic resumes after the restart" wait_until 3 has $out.1 "456  \[1\]  AB"
+check "the first frame after the restart arrives" wait_until 3 has $out.1 "456  \[1\]  AB"
 stop_all
 check "both supervised drivers stop on SIGTERM" none_up
 

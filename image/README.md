@@ -18,6 +18,7 @@ VirtualBox or VMware).
 ```sh
 source ~/qnx800/qnxsdp-env.sh
 cd can-gsusb
+git submodule update --init                   # CANopenNode, for the CANopen demo
 make install                                  # binaries into build/stage/
 export QNX_STAGE_nto=$PWD/build/stage         # where mkqnximage looks for them
 
@@ -42,6 +43,7 @@ qcandump /dev/can1/rx0 &
 qcansend /dev/can0/tx1 123#DEADBEEF     # printed by qcandump
 slay -s KILL can-gsusb                  # kill both drivers ...
 ls /dev/can0 /dev/can1                  # ... HAM has restarted them
+canopen-demo                            # CANopen device and gateway on the two interfaces
 ```
 
 The mailboxes belong to the group `can` (mode 0660); `qnxuser` is a member.
@@ -50,8 +52,8 @@ After changing files in this directory, rebuild with `--clean`.
 
 ## What the option adds to the image
 
-- the driver, `qcandump`, `qcansend`, `canctl`, `ham` and `hamctrl` in
-  `/system/bin`;
+- the driver, `qcandump`, `qcansend`, `canopen-node`, `canopen-demo`,
+  `canctl`, `ham` and `hamctrl` in `/system/bin`;
 - two lines in the post-start script: `ham`, then the driver with `-H`
   (supervision) and `-U 77:77` (drop root);
 - with `--secpol`, the same commands through `on -T ham_t` and
