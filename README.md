@@ -80,6 +80,9 @@ With an adapter (the USB stack `io-usb-otg` must be running):
 can-gsusb -u 0 -b 500000 -U 100:100 &
 ```
 
+Run `can-gsusb -h` for all options (bit rate, sample point, raw or I/O
+mailbox mode, listen-only, adapter selection by `vid:pid`).
+
 ## Example clients
 
 Two small programs show how an application uses the driver through the
@@ -97,9 +100,6 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
    899.151252       123  [4]  DE AD BE EF
    899.156789  18DAF110  [2]  02 10
 ```
-
-Run `can-gsusb -h` for all options (bit rate, sample point, raw or I/O
-mailbox mode, listen-only, adapter selection by `vid:pid`).
 
 ## Layout
 
