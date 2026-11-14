@@ -80,6 +80,24 @@ With an adapter (the USB stack `io-usb-otg` must be running):
 can-gsusb -u 0 -b 500000 -U 100:100 &
 ```
 
+## Example clients
+
+Two small programs show how an application uses the driver through the
+standard QNX CAN client interface (`sys/can_dcmd.h`). They link no driver
+code, so they work with other QNX CAN drivers that offer raw mailboxes.
+
+```sh
+qcandump &                    # blocks in the driver until frames arrive
+qcansend 123#DEADBEEF         # 11-bit id 0x123, four data bytes
+qcansend 18DAF110#0210        # 29-bit id
+qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
+```
+
+```
+   899.151252       123  [4]  DE AD BE EF
+   899.156789  18DAF110  [2]  02 10
+```
+
 Run `can-gsusb -h` for all options (bit rate, sample point, raw or I/O
 mailbox mode, listen-only, adapter selection by `vid:pid`).
 
@@ -94,6 +112,7 @@ mailbox mode, listen-only, adapter selection by `vid:pid`).
 | `src/bittiming.c` | bit-timing calculation (host-testable) |
 | `src/frame_ring.c` | frame queue between threads (host-testable) |
 | `src/mid.h` | CAN identifier ↔ QNX MID conversion |
+| `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
 
 ## Event delivery without an interrupt

@@ -5,7 +5,7 @@
 #   make test       build and run the host unit tests (no SDP needed)
 #   make clean
 #
-# Output: build/<arch>/can-gsusb
+# Output: build/<arch>/can-gsusb, plus the example clients qcandump and qcansend
 
 ARCHS  ?= x86_64 aarch64le
 BUILD  ?= build
@@ -25,7 +25,18 @@ LIBS     := -lcan -lusbdi -lsecpol -lslog2
 
 all: $(ARCHS)
 
-$(ARCHS): %: $(BUILD)/%/can-gsusb
+TOOLS := qcandump qcansend
+
+$(ARCHS): %: $(BUILD)/%/can-gsusb $(addprefix $(BUILD)/%/,$(TOOLS))
+
+# Example clients: one source file each, no driver code linked in.
+$(BUILD)/x86_64/q%: tools/q%.c tools/canio.h
+	@mkdir -p $(dir $@)
+	qcc -Vgcc_ntox86_64 -std=gnu11 $(WARNINGS) $(CFLAGS) -o $@ $<
+
+$(BUILD)/aarch64le/q%: tools/q%.c tools/canio.h
+	@mkdir -p $(dir $@)
+	qcc -Vgcc_ntoaarch64le -std=gnu11 $(WARNINGS) $(CFLAGS) -o $@ $<
 
 $(BUILD)/%/can-gsusb: $(SRCS) $(HDRS)
 	@test -n "$(QNX_HOST)" || { echo "QNX_HOST is not set: source qnxsdp-env.sh first"; exit 1; }
