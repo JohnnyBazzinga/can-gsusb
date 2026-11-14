@@ -112,8 +112,33 @@ qcansend -c 100 -i 10 123#00  # 100 frames, 10 ms apart
 | `src/bittiming.c` | bit-timing calculation (host-testable) |
 | `src/frame_ring.c` | frame queue between threads (host-testable) |
 | `src/mid.h` | CAN identifier ↔ QNX MID conversion |
+| `policy/can_gsusb.secpol` | security policy rules for the driver |
 | `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
+
+## Running under a security policy
+
+[`policy/can_gsusb.secpol`](policy/can_gsusb.secpol) holds the rules for a
+QNX security policy. With them the driver is started as
+
+```sh
+on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77
+```
+
+- **Start-up type `can_gsusb_t`:** may attach `/dev/can0/*`, create its
+  channel, use one interrupt number to register the event pulse, and switch
+  to uid/gid 77.
+- **Run-time type `can_gsusb_t__run`:** has no rules. `libcan` moves the
+  process into it when the resource manager starts, and the driver has
+  already dropped root by then, so while it serves clients it holds no
+  privileged abilities.
+
+Checked on the x86_64 VM with the policy enforced (`option restricted`): the
+driver starts, ends up in `can_gsusb_t__run` as uid 77 and passes frames;
+asking for another unit (`-u 5`), another user (`-U 55:55`) or another
+interrupt (`-I 24`) is refused by the kernel and the driver exits with the
+error. The rules cover the loopback transport; the USB transport will need a
+connection to the USB stack added once it has run on hardware.
 
 ## Event delivery without an interrupt
 

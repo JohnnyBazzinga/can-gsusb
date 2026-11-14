@@ -1,0 +1,57 @@
+# Security policy rules for the can-gsusb driver (QNX 8.0 security policy
+# language). Add them to the system policy and start the driver with:
+#
+#     on -T can_gsusb_t can-gsusb -u 0 -I 23 -U 77:77
+#
+# The driver starts in can_gsusb_t, which holds only what start-up needs.
+# When libcan starts the resource manager the process moves to
+# can_gsusb_t__run, which has no rules at all: once it is serving clients
+# the driver holds no privileged abilities and runs as a non-root user.
+#
+# slogger_t and devb_t are the types of the system logger and the block
+# driver in the system policy; use the names your policy gives them.
+#
+# Values to adapt to the system:
+#   /dev/can0   the CAN unit given with -u
+#   23          the interrupt number given with -I (see README, "Event
+#               delivery without an interrupt"); it is detached again
+#               before start-up ends
+#   77          the uid and gid given with -U
+
+type can_gsusb_t;
+type can_gsusb_t__run;
+
+# Mailbox devices: /dev/can0/rx0, /dev/can0/tx1, ...
+allow_attach can_gsusb_t {
+    /dev/can0/*
+};
+
+# Start-up, still root.
+allow can_gsusb_t self:ability {
+    pathspace                       # attach the mailbox names
+    public_channel                  # the resource manager's channel
+    interrupt:23                    # register the event pulse with libcan
+    setuid:77                       # drop root (-U)
+    setgid:0,77
+    prot_exec                       # dynamic loader
+    map_fixed
+    channel_connect:slogger_t,devb_t
+};
+
+# Start-up, after root is dropped: the one step left is entering the
+# run-time type.
+allow can_gsusb_t self:ability {
+    nonroot
+    settypeid:can_gsusb_t__run
+};
+derive_type can_gsusb_t run can_gsusb_t__run;
+
+# can_gsusb_t__run: intentionally no rules.
+
+# Clients reach the driver through its channel. Grant this to each type
+# that may use the CAN bus, for example:
+#
+#     allow my_app_t self:ability { nonroot channel_connect:can_gsusb_t };
+#
+# File permissions still apply on top: the mailboxes are owned by the -U
+# user and group with mode 0660.

@@ -18,7 +18,6 @@
 #include <hw/libcan.h>
 #include <pthread.h>
 #include <secpol/ids.h>
-#include <secpol/secpol.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -518,14 +517,16 @@ static int init_nodes(driver_t *d) {
     return EOK;
 }
 
-/* Gives up root. The devices keep working because their owner follows. */
+/*
+ * Gives up root before the resource manager starts. libcan itself moves the
+ * process to its run-time security type inside can_resmgr_start() (when a
+ * security policy is loaded), so by then the driver is already unprivileged
+ * and that type needs no right to change user. The devices keep working
+ * because their owner follows.
+ */
 static int drop_privileges(driver_t *d) {
     unsigned total = d->opt.num_rx + d->opt.num_tx;
 
-    /* Enter the type a security policy assigns to this driver, if one is loaded. */
-    if (secpol_transition_type(NULL, NULL, 0) != 0) {
-        LOGI("no security policy type transition: %s", strerror(errno));
-    }
     if (d->opt.user != NULL) {
         if (set_ids_from_arg(d->opt.user) == -1) {
             int rc = errno;
@@ -599,10 +600,11 @@ int driver_run(const options_t *opt) {
     if (rc != EOK) goto out_resmgr;
     for (; created < total; created++) {
         /* Returns the resource manager link id, or -1 on failure. */
+        errno = 0;
         if (can_resmgr_create_device(&d->rx[created].cdev) == -1) {
-            LOGE("cannot create /dev/can%u mailbox %u (is another driver using unit %u?)", opt->unit, created,
-                 opt->unit);
-            rc = EBUSY;
+            rc = errno != 0 ? errno : EBUSY;
+            LOGE("cannot create mailbox %u under /dev/can%u: %s%s", created, opt->unit, strerror(rc),
+                 rc == EPERM ? " (does the security policy allow this unit?)" : "");
             goto out_devices;
         }
     }
