@@ -288,12 +288,14 @@ manager cannot open its own device to obtain a connection.
 ## Open points
 
 Seen to work on QNX 8.0 (x86_64 virtual machine, USB stack `io-usb-otg`
-with the xHCI driver, the virtual machine's USB tablet as the device,
-selected with `-d`): connecting to the stack, the insertion callback,
-attaching, reading descriptors and strings, opening the control pipe with
-the device descriptor, vendor control requests (the tablet refuses them, and
-the refusal is reported as a stall), the driver starting and dropping root
-with the USB connection open, and a clean stop.
+with the xHCI driver; the devices were the virtual machine's USB tablet and
+a USB flash drive, selected with `-d`): connecting to the stack, the
+insertion callback, attaching, reading descriptors and the serial number,
+opening the control pipe with the device descriptor and the bulk pipes,
+vendor control requests (both devices refuse them, and the refusal is
+reported as a stall), the driver starting and dropping root with the USB
+connection open, a clean stop, and the same sequence for a device plugged
+in again long after root was dropped.
 
 Still to be confirmed with an adapter:
 
@@ -312,8 +314,10 @@ Still to be confirmed with an adapter:
    recorded one more ability for the start-up type (`channel_connect` to the
    USB stack's type) and none for the run-time type; and the USB stack reads
    its clients' memory, so its own type needs `xprocess_mem_read` for the
-   driver's user id. The policy files do not have these rules yet, and an
-   adapter plugged in after start-up has not been tried.
+   driver's user id. Plugging the flash drive in again after start-up made
+   the generator record nothing for the run-time type. The policy files do
+   not have the USB rules yet, and all of this was observed with the policy
+   not enforced.
 5. **aarch64le.** Everything so far ran on x86_64 only.
 
 ## License
