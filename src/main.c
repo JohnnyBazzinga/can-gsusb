@@ -15,6 +15,7 @@
 
 #include "driver.h"
 #include "log.h"
+#include "transport.h"
 
 #define CAN_GSUSB_VERSION "0.1.0"
 
@@ -38,6 +39,10 @@ static void usage(FILE *out) {
         "  -x count      transmit mailboxes in io mode (default 1)\n"
         "  -e            mailbox MIDs are 29-bit extended identifiers (default 11-bit)\n"
         "  -d vid:pid    only use the USB adapter with this vendor:product id (hex)\n"
+        "  -S serial     only use the USB adapter with this serial number; needed\n"
+        "                when two adapters of the same kind are plugged in\n"
+        "  -p            list the adapters plugged in, with their serial numbers and\n"
+        "                what they report, and exit (honours -d and -S)\n"
         "  -c channel    channel on a multi-channel adapter (default 0)\n"
         "  -l            listen-only: never transmit or acknowledge\n"
         "  -L            controller-internal loopback, for testing one adapter alone\n"
@@ -124,10 +129,10 @@ int main(int argc, char *argv[]) {
     options_t     opt;
     unsigned long n;
     const char   *ha_prefix = NULL;
-    int           c, rc, ha = 0;
+    int           c, rc, ha = 0, probe = 0;
 
     options_defaults(&opt);
-    while ((c = getopt(argc, argv, "t:u:b:s:m:r:x:ed:c:lLq:w:U:I:HP:vfh")) != -1) {
+    while ((c = getopt(argc, argv, "t:u:b:s:m:r:x:ed:S:pc:lLq:w:U:I:HP:vfh")) != -1) {
         int bad = 0;
 
         switch (c) {
@@ -162,6 +167,13 @@ int main(int argc, char *argv[]) {
                 break;
             case 'd':
                 bad = parse_vid_pid(optarg, &opt.usb_vid, &opt.usb_pid);
+                break;
+            case 'S':
+                bad = optarg[0] == '\0';
+                opt.usb_serial = optarg;
+                break;
+            case 'p':
+                probe = 1;
                 break;
             case 'c':
                 if ((bad = parse_uint(optarg, 0, 15, &n)) == 0) opt.channel = (unsigned)n;
@@ -215,6 +227,16 @@ int main(int argc, char *argv[]) {
     if (opt.mode == CANDEV_MODE_RAW_FRAME) {
         opt.num_rx = 1;
         opt.num_tx = 1;
+    }
+
+    if (probe) {
+        transport_cfg_t cfg = {.usb_vid = opt.usb_vid, .usb_pid = opt.usb_pid, .usb_serial = opt.usb_serial};
+
+        /* Errors go to the terminal: a probe is run by hand. */
+        (void)log_init(opt.verbosity, 1);
+        rc = transport_gsusb_probe(&cfg);
+        if (rc != EOK && rc != ENODEV) fprintf(stderr, "can-gsusb: %s\n", strerror(rc));
+        return rc == EOK ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     if (ha) {

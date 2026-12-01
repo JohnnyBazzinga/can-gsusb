@@ -23,6 +23,7 @@ typedef struct options {
     int         hw_loopback;
     unsigned    channel;
     uint32_t    usb_vid, usb_pid;
+    const char *usb_serial;   /* USB serial number of the adapter to use, or NULL */
     unsigned    msgq_size;
     unsigned    waitq_size;
     const char *user;         /* "uid:gid" or "name" to switch to, or NULL */

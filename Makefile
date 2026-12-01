@@ -82,12 +82,32 @@ install: all demo
 		echo "installed $$arch binaries in $(INSTALL_ROOT)/$$arch/usr/bin"; \
 	done
 
-test: $(BUILD)/host/test_main
+test: $(BUILD)/host/test_main $(BUILD)/host/test_transport $(BUILD)/host/test_transport_tsan
 	$(BUILD)/host/test_main
+	$(BUILD)/host/test_transport
+	$(NO_ASLR) $(BUILD)/host/test_transport_tsan
 
 $(BUILD)/host/test_main: tests/test_main.c $(PORTABLE_SRCS) $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 $(WARNINGS) -O1 -g -fsanitize=address,undefined -Isrc -o $@ tests/test_main.c $(PORTABLE_SRCS) -lpthread
+
+# The gs_usb transport against a simulated USB stack and simulated adapters
+# (tests/fake_usb), once with the address sanitizer and once with the thread
+# sanitizer.
+TRANSPORT_TEST_SRCS := tests/test_transport.c tests/fake_usb/fake_usbdi.c src/transport_gsusb.c $(PORTABLE_SRCS)
+TRANSPORT_TEST_DEPS := $(TRANSPORT_TEST_SRCS) $(HDRS) $(wildcard tests/fake_usb/*.h tests/fake_usb/sys/*.h)
+TRANSPORT_TEST_CC    = $(CC) -std=gnu11 $(WARNINGS) -O1 -g -Itests/fake_usb -Isrc
+# The thread sanitizer of some compilers does not start under the address
+# space randomisation of newer Linux kernels; setarch -R switches it off.
+NO_ASLR := $(shell command -v setarch >/dev/null 2>&1 && echo setarch $$(uname -m) -R)
+
+$(BUILD)/host/test_transport: $(TRANSPORT_TEST_DEPS)
+	@mkdir -p $(dir $@)
+	$(TRANSPORT_TEST_CC) -fsanitize=address,undefined -o $@ $(TRANSPORT_TEST_SRCS) -lpthread
+
+$(BUILD)/host/test_transport_tsan: $(TRANSPORT_TEST_DEPS)
+	@mkdir -p $(dir $@)
+	$(TRANSPORT_TEST_CC) -fsanitize=thread -o $@ $(TRANSPORT_TEST_SRCS) -lpthread
 
 clean:
 	rm -rf $(BUILD)

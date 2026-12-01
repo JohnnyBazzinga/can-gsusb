@@ -13,12 +13,27 @@
  * endpoint once it has gone out on the bus, tagged with the echo id the
  * host chose. A TX slot is busy from send() until that echo arrives, which
  * bounds the number of frames queued inside the adapter.
+ *
+ * Memory: every URB and transfer buffer is allocated once in start(), before
+ * the driver gives up its privileges, and kept until destroy(). Plugging an
+ * adapter in later therefore allocates nothing, and a completion callback
+ * that arrives late always finds its URB and its slot still there.
+ *
+ * URB ownership: an URB handed to the USB stack belongs to the stack until
+ * its completion callback runs (`inflight`), and is not touched before. This
+ * matters in two places. The echo of a frame can be processed before the
+ * completion of the URB that sent it, so a TX slot is free only when both
+ * have happened. And after an unplug the cancelled URBs complete in their
+ * own time; should the stack never return one, it is replaced when the next
+ * adapter starts (see reclaim_urbs()) instead of being submitted again.
  */
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 #include <sys/usb100.h>
 #include <sys/usbdi.h>
 
@@ -32,6 +47,23 @@
 #define GSUSB_CTRL_BUF_LEN  64u
 #define GSUSB_CTRL_TIMEOUT  1000u /* ms */
 #define GSUSB_MAX_RX_ERRORS 8u    /* consecutive failures before giving up on an URB */
+#define GSUSB_STR_LEN       48u   /* USB string descriptors are cut to this */
+#define GSUSB_PROBE_SEEN    16u   /* devices a probe remembers */
+#define GSUSB_PROBE_WAIT_MS 1500u /* time a probe waits for the USB stack to report devices */
+#define GSUSB_ABANDONED_MAX 48u   /* URBs the stack never returned, kept to be freed at the end */
+
+/* What the adapter says about itself in its USB string descriptors. */
+typedef struct gsusb_identity {
+    char manufacturer[GSUSB_STR_LEN];
+    char product[GSUSB_STR_LEN];
+    char serial[GSUSB_STR_LEN];
+} gsusb_identity_t;
+
+typedef struct gsusb_seen {
+    uint8_t  path, devno;
+    uint32_t vid, pid, dclass;
+    int      reported; /* printed as an adapter; otherwise listed as "other" */
+} gsusb_seen_t;
 
 typedef struct gsusb gsusb_t;
 
@@ -40,13 +72,15 @@ typedef struct gsusb_rx {
     struct usbd_urb *urb;
     uint8_t         *buf;
     unsigned         errors;
+    int              inflight; /* with the USB stack; its completion has not run yet */
 } gsusb_rx_t;
 
 typedef struct gsusb_tx {
     gsusb_t         *gs;
     struct usbd_urb *urb;
     uint8_t         *buf;
-    int              busy;
+    int              busy;     /* the frame is in the adapter; its echo has not arrived */
+    int              inflight; /* with the USB stack; its completion has not run yet */
 } gsusb_tx_t;
 
 struct gsusb {
@@ -66,8 +100,11 @@ struct gsusb {
     uint8_t                *ctrl_buf;
     uint8_t                 iface;
     int                     up; /* controller started and on the bus */
+    int                     closing; /* destroy() has begun: attach nothing new */
     gsusb_rx_t              rx[GSUSB_RX_URBS];
     gsusb_tx_t              tx[GSUSB_TX_SLOTS];
+    struct usbd_urb        *abandoned[GSUSB_ABANDONED_MAX];
+    unsigned                nabandoned;
 
     gsusb_device_config_t dev_cfg;
     gsusb_bt_const_t      btc;
@@ -76,6 +113,12 @@ struct gsusb {
     uint32_t              mode_flags;
     uint32_t              tx_errors;
     char                  description[64];
+
+    /* Probe mode (transport_gsusb_probe): report adapters, start nothing. */
+    int          probe;
+    unsigned     probe_found;
+    gsusb_seen_t seen[GSUSB_PROBE_SEEN];
+    unsigned     nseen;
 };
 
 /*
@@ -103,11 +146,16 @@ static int adapter_wanted(const gsusb_t *gs, uint32_t vid, uint32_t pid) {
     return 0;
 }
 
-/* Maps the status of a finished URB to an errno value. */
-static int urb_result(struct usbd_urb *urb, uint32_t *len) {
+/*
+ * Maps the status of a finished URB to an errno value. `raw`, if not NULL,
+ * receives the status word of the USB stack for log messages.
+ */
+static int urb_result(struct usbd_urb *urb, uint32_t *len, uint32_t *raw) {
     uint32_t status = 0, n = 0;
+    int      rc = usbd_urb_status(urb, &status, &n);
 
-    if (usbd_urb_status(urb, &status, &n) != EOK && (status & USBD_URB_STATUS_MASK) == 0) return EIO;
+    if (raw != NULL) *raw = status;
+    if (rc != EOK && (status & USBD_URB_STATUS_MASK) == 0) return EIO;
     if (len != NULL) *len = n;
     switch (status & USBD_URB_STATUS_MASK) {
         case USBD_STATUS_CMP:
@@ -126,7 +174,7 @@ static int urb_result(struct usbd_urb *urb, uint32_t *len) {
  * For `dir_in` requests the reply is left in gs->ctrl_buf. Caller holds lock.
  */
 static int ctrl_request(gsusb_t *gs, int dir_in, uint8_t request, uint16_t value, const uint8_t *out, uint32_t len) {
-    uint32_t done = 0;
+    uint32_t done = 0, raw = 0;
     int      rc;
 
     if (len > GSUSB_CTRL_BUF_LEN) return EINVAL;
@@ -134,13 +182,12 @@ static int ctrl_request(gsusb_t *gs, int dir_in, uint8_t request, uint16_t value
 
     rc = usbd_setup_vendor(gs->ctrl_urb, (dir_in ? URB_DIR_IN : URB_DIR_OUT) | URB_SHORT_XFER_OK, request,
                            USB_RECIPIENT_INTERFACE | USB_TYPE_VENDOR, value, gs->iface, gs->ctrl_buf, len);
-    if (rc != EOK) return rc;
-    rc = usbd_io(gs->ctrl_urb, gs->ep0, NULL, NULL, GSUSB_CTRL_TIMEOUT);
-    if (rc != EOK) return rc;
-    rc = urb_result(gs->ctrl_urb, &done);
-    if (rc != EOK) return rc;
-    if (dir_in && done < len) return EIO;
-    return EOK;
+    if (rc == EOK) rc = usbd_io(gs->ctrl_urb, gs->ep0, NULL, NULL, GSUSB_CTRL_TIMEOUT);
+    if (rc == EOK) rc = urb_result(gs->ctrl_urb, &done, &raw);
+    if (rc == EOK && dir_in && done < len) rc = EIO;
+    LOGD("gsusb: control request %u %s, value %u, %u byte(s): %s (%u transferred, URB status 0x%08x)", request,
+         dir_in ? "in" : "out", value, (unsigned)len, rc == EOK ? "ok" : strerror(rc), (unsigned)done, (unsigned)raw);
+    return rc;
 }
 
 static int set_mode(gsusb_t *gs, uint32_t mode, uint32_t flags) {
@@ -162,7 +209,10 @@ static void rx_complete(struct usbd_urb *urb, struct usbd_pipe *pipe, void *hand
 static int rx_submit(gsusb_t *gs, gsusb_rx_t *rx) {
     int rc = usbd_setup_bulk(rx->urb, URB_DIR_IN | URB_SHORT_XFER_OK, rx->buf, GSUSB_RX_BUF_LEN);
     if (rc != EOK) return rc;
-    return usbd_io(rx->urb, gs->ep_in, rx_complete, rx, USBD_TIME_INFINITY);
+    rx->inflight = 1; /* before the call: the completion may run inside it */
+    rc = usbd_io(rx->urb, gs->ep_in, rx_complete, rx, USBD_TIME_INFINITY);
+    if (rc != EOK) rx->inflight = 0;
+    return rc;
 }
 
 /* Bulk IN completion: either a frame from the bus or the echo of one we sent. */
@@ -175,9 +225,15 @@ static void rx_complete(struct usbd_urb *urb, struct usbd_pipe *pipe, void *hand
     int          deliver = 0, slot_freed = 0, rc;
 
     (void)pipe;
-    rc = urb_result(urb, &len);
+    rc = urb_result(urb, &len, NULL);
 
     pthread_mutex_lock(&gs->lock);
+    if (urb != rx->urb) {
+        /* An URB that was given up on and replaced: nothing here is its business. */
+        pthread_mutex_unlock(&gs->lock);
+        return;
+    }
+    rx->inflight = 0;
     if (gs->dev == NULL || !gs->up || rc == ECANCELED) {
         /* Adapter removed or being stopped: let the URB rest. */
         pthread_mutex_unlock(&gs->lock);
@@ -191,7 +247,8 @@ static void rx_complete(struct usbd_urb *urb, struct usbd_pipe *pipe, void *hand
             deliver = 1;
         } else if (echo_id < GSUSB_TX_SLOTS && gs->tx[echo_id].busy) {
             gs->tx[echo_id].busy = 0;
-            slot_freed = 1;
+            /* If the URB is still out, its completion reports the slot free. */
+            slot_freed = !gs->tx[echo_id].inflight;
         }
     } else {
         rx->errors++;
@@ -210,45 +267,112 @@ static void rx_complete(struct usbd_urb *urb, struct usbd_pipe *pipe, void *hand
     if (slot_freed) gs->ev.tx_ready(gs->ctx);
 }
 
-/* Bulk OUT completion. Success needs no action: the echo frees the slot. */
+/*
+ * Bulk OUT completion: the URB is ours again. On success the frame is in
+ * the adapter and its echo frees the slot (it may already have); on failure
+ * no echo will come.
+ */
 static void tx_complete(struct usbd_urb *urb, struct usbd_pipe *pipe, void *handle) {
     gsusb_tx_t *tx = handle;
     gsusb_t    *gs = tx->gs;
-    int         rc = urb_result(urb, NULL);
+    int         rc = urb_result(urb, NULL, NULL);
+    int         live, slot_freed;
 
     (void)pipe;
-    if (rc == EOK) return;
-
     pthread_mutex_lock(&gs->lock);
-    tx->busy = 0;
-    gs->tx_errors++;
+    if (urb != tx->urb) {
+        pthread_mutex_unlock(&gs->lock);
+        return;
+    }
+    tx->inflight = 0;
+    /* An URB cancelled because the adapter went away is not a lost frame. */
+    live = gs->dev != NULL && gs->up;
+    if (rc != EOK) {
+        tx->busy = 0;
+        if (live) gs->tx_errors++;
+    }
+    slot_freed = live && !tx->busy;
     pthread_mutex_unlock(&gs->lock);
-    LOGW("gsusb: transmit failed: %s", strerror(rc));
-    gs->ev.tx_ready(gs->ctx);
+
+    if (rc != EOK && live) LOGW("gsusb: transmit failed: %s", strerror(rc));
+    if (slot_freed) gs->ev.tx_ready(gs->ctx);
 }
 
-static void release_device(gsusb_t *gs) {
-    for (unsigned i = 0; i < GSUSB_RX_URBS; i++) {
-        if (gs->rx[i].urb != NULL) usbd_free_urb(gs->rx[i].urb);
-        if (gs->rx[i].buf != NULL) usbd_free(gs->rx[i].buf);
-        memset(&gs->rx[i], 0, sizeof(gs->rx[i]));
+/*
+ * Lets go of the adapter; the URBs and buffers stay for the next one. `gone`
+ * says the adapter was unplugged, in which case the USB stack has already
+ * cancelled what was in flight. Caller holds lock.
+ */
+static void release_device(gsusb_t *gs, int gone) {
+    gs->up = 0;
+    if (!gone) {
+        if (gs->ep_in != NULL) usbd_abort_pipe(gs->ep_in);
+        if (gs->ep_out != NULL) usbd_abort_pipe(gs->ep_out);
     }
-    for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) {
-        if (gs->tx[i].urb != NULL) usbd_free_urb(gs->tx[i].urb);
-        if (gs->tx[i].buf != NULL) usbd_free(gs->tx[i].buf);
-        memset(&gs->tx[i], 0, sizeof(gs->tx[i]));
-    }
-    if (gs->ctrl_urb != NULL) usbd_free_urb(gs->ctrl_urb);
-    if (gs->ctrl_buf != NULL) usbd_free(gs->ctrl_buf);
-    gs->ctrl_urb = NULL;
-    gs->ctrl_buf = NULL;
     if (gs->ep_in != NULL) usbd_close_pipe(gs->ep_in);
     if (gs->ep_out != NULL) usbd_close_pipe(gs->ep_out);
     if (gs->ep0 != NULL) usbd_close_pipe(gs->ep0);
     gs->ep_in = gs->ep_out = gs->ep0 = NULL;
     if (gs->dev != NULL) usbd_detach(gs->dev);
     gs->dev = NULL;
-    gs->up = 0;
+    for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) gs->tx[i].busy = 0;
+    for (unsigned i = 0; i < GSUSB_RX_URBS; i++) gs->rx[i].errors = 0;
+}
+
+/*
+ * Replaces an URB the USB stack still holds. The old one is kept aside and
+ * freed in destroy(), when the stack's threads no longer run.
+ */
+static int renew_urb(gsusb_t *gs, struct usbd_urb **urb) {
+    struct usbd_urb *fresh = usbd_alloc_urb(NULL);
+
+    if (fresh == NULL) return ENOMEM;
+    if (gs->nabandoned < GSUSB_ABANDONED_MAX) gs->abandoned[gs->nabandoned++] = *urb;
+    *urb = fresh;
+    return EOK;
+}
+
+/*
+ * Called when an adapter starts. Every URB should be back by now: those of
+ * a previous adapter were cancelled when it was unplugged. One that is not
+ * must not be submitted again, so it is replaced; if that fails its slot
+ * stays out of use.
+ */
+static void reclaim_urbs(gsusb_t *gs) {
+    unsigned stale = 0;
+
+    for (unsigned i = 0; i < GSUSB_RX_URBS; i++) {
+        if (!gs->rx[i].inflight) continue;
+        stale++;
+        if (renew_urb(gs, &gs->rx[i].urb) == EOK) gs->rx[i].inflight = 0;
+    }
+    for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) {
+        if (!gs->tx[i].inflight) continue;
+        stale++;
+        if (renew_urb(gs, &gs->tx[i].urb) == EOK) gs->tx[i].inflight = 0;
+    }
+    if (stale > 0) LOGW("gsusb: the USB stack did not return %u transfer(s) of the previous adapter; replaced", stale);
+}
+
+static void free_io(gsusb_t *gs) {
+    for (unsigned i = 0; i < gs->nabandoned; i++) usbd_free_urb(gs->abandoned[i]);
+    gs->nabandoned = 0;
+    for (unsigned i = 0; i < GSUSB_RX_URBS; i++) {
+        if (gs->rx[i].urb != NULL) usbd_free_urb(gs->rx[i].urb);
+        if (gs->rx[i].buf != NULL) usbd_free(gs->rx[i].buf);
+        gs->rx[i].urb = NULL;
+        gs->rx[i].buf = NULL;
+    }
+    for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) {
+        if (gs->tx[i].urb != NULL) usbd_free_urb(gs->tx[i].urb);
+        if (gs->tx[i].buf != NULL) usbd_free(gs->tx[i].buf);
+        gs->tx[i].urb = NULL;
+        gs->tx[i].buf = NULL;
+    }
+    if (gs->ctrl_urb != NULL) usbd_free_urb(gs->ctrl_urb);
+    if (gs->ctrl_buf != NULL) usbd_free(gs->ctrl_buf);
+    gs->ctrl_urb = NULL;
+    gs->ctrl_buf = NULL;
 }
 
 static int alloc_io(gsusb_t *gs) {
@@ -270,7 +394,43 @@ static int alloc_io(gsusb_t *gs) {
     return EOK;
 }
 
-/* Finds the control pipe and the first bulk IN and bulk OUT endpoints. */
+/* Copies one USB string descriptor as printable ASCII; empty if there is none. */
+static void copy_string(struct usbd_device *dev, uint8_t index, int langid, char *out, size_t size) {
+    const char *text;
+    size_t      n = 0;
+
+    out[0] = '\0';
+    if (index == 0) return;
+    text = usbd_string(dev, index, langid);
+    if (text == NULL) return;
+    for (; *text != '\0' && n + 1 < size; text++) {
+        unsigned char c = (unsigned char)*text;
+        out[n++] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
+    }
+    while (n > 0 && out[n - 1] == ' ') n--;
+    out[n] = '\0';
+}
+
+static void read_identity(struct usbd_device *dev, gsusb_identity_t *id) {
+    struct usbd_desc_node    *node = NULL;
+    usbd_device_descriptor_t *ddesc = usbd_device_descriptor(dev, &node);
+    usbd_string_descriptor_t *langs;
+    int                       langid = 0x0409; /* US English, unless the device lists another */
+
+    memset(id, 0, sizeof(*id));
+    if (ddesc == NULL) return;
+    node = NULL;
+    langs = usbd_languages_descriptor(dev, &node);
+    if (langs != NULL && langs->bLength >= 4) langid = langs->bString[0];
+    copy_string(dev, ddesc->iManufacturer, langid, id->manufacturer, sizeof(id->manufacturer));
+    copy_string(dev, ddesc->iProduct, langid, id->product, sizeof(id->product));
+    copy_string(dev, ddesc->iSerialNumber, langid, id->serial, sizeof(id->serial));
+}
+
+/*
+ * Opens the control pipe and the first bulk IN and bulk OUT endpoints of the
+ * interface. Returns ENXIO if the interface has no such pair.
+ */
 static int open_pipes(gsusb_t *gs, const usbd_device_instance_t *inst) {
     struct usbd_desc_node    *dev_node = NULL, *if_node = NULL, *ep_node = NULL;
     usbd_device_descriptor_t *ddesc;
@@ -289,20 +449,22 @@ static int open_pipes(gsusb_t *gs, const usbd_device_instance_t *inst) {
     for (int i = 0; (desc = usbd_parse_descriptors(gs->dev, if_node, USB_DESC_ENDPOINT, i, &ep_node)) != NULL; i++) {
         struct usbd_pipe **slot;
 
+        LOGD("gsusb: endpoint 0x%02x, attributes 0x%02x, max packet %u", desc->endpoint.bEndpointAddress,
+             desc->endpoint.bmAttributes, (unsigned)desc->endpoint.wMaxPacketSize);
         if ((desc->endpoint.bmAttributes & 0x03u) != USB_ATTRIB_BULK) continue;
         slot = (desc->endpoint.bEndpointAddress & USB_ENDPOINT_IN) ? &gs->ep_in : &gs->ep_out;
         if (*slot != NULL) continue;
         rc = usbd_open_pipe(gs->dev, desc, slot);
         if (rc != EOK) return rc;
     }
-    return (gs->ep_in != NULL && gs->ep_out != NULL) ? EOK : ENODEV;
+    /* ENXIO: an interface without a bulk pair, e.g. the adapter's DFU interface. */
+    return (gs->ep_in != NULL && gs->ep_out != NULL) ? EOK : ENXIO;
 }
 
-/* Queries the adapter, programs bit timing and puts the channel on the bus. */
-static int bring_up(gsusb_t *gs) {
-    uint8_t  msg[GSUSB_HOST_FORMAT_LEN];
-    uint32_t flags = 0;
-    int      rc;
+/* Asks the adapter how many channels it has and which firmware it runs. */
+static int query_device(gsusb_t *gs) {
+    uint8_t msg[GSUSB_HOST_FORMAT_LEN];
+    int     rc;
 
     /* Tells the adapter the host is little-endian. Current firmware ignores it. */
     gsusb_encode_host_format(msg);
@@ -311,14 +473,32 @@ static int bring_up(gsusb_t *gs) {
     rc = ctrl_request(gs, 1, GSUSB_REQ_DEVICE_CONFIG, 1, NULL, GSUSB_DEVICE_CONFIG_LEN);
     if (rc != EOK) return rc;
     gsusb_decode_device_config(gs->ctrl_buf, GSUSB_DEVICE_CONFIG_LEN, &gs->dev_cfg);
+    return EOK;
+}
+
+/* Asks for the CAN clock, bit-timing limits and features of one channel. */
+static int query_channel(gsusb_t *gs, unsigned channel, gsusb_bt_const_t *btc) {
+    int rc = ctrl_request(gs, 1, GSUSB_REQ_BT_CONST, (uint16_t)channel, NULL, GSUSB_BT_CONST_LEN);
+
+    if (rc != EOK) return rc;
+    gsusb_decode_bt_const(gs->ctrl_buf, GSUSB_BT_CONST_LEN, btc);
+    return EOK;
+}
+
+/* Queries the adapter, programs bit timing and puts the channel on the bus. */
+static int bring_up(gsusb_t *gs) {
+    uint32_t flags = 0;
+    unsigned listening = 0;
+    int      rc;
+
+    rc = query_device(gs);
+    if (rc != EOK) return rc;
     if (gs->cfg.channel >= gs->dev_cfg.channels) {
         LOGE("gsusb: channel %u requested but the adapter has %u", gs->cfg.channel, gs->dev_cfg.channels);
         return EINVAL;
     }
-
-    rc = ctrl_request(gs, 1, GSUSB_REQ_BT_CONST, (uint16_t)gs->cfg.channel, NULL, GSUSB_BT_CONST_LEN);
+    rc = query_channel(gs, gs->cfg.channel, &gs->btc);
     if (rc != EOK) return rc;
-    gsusb_decode_bt_const(gs->ctrl_buf, GSUSB_BT_CONST_LEN, &gs->btc);
 
     /* Keep timing set through devctl across a re-plug; otherwise compute it. */
     if (!gs->have_timing || bt_validate(&gs->btc.limits, &gs->timing) != 0) {
@@ -348,53 +528,180 @@ static int bring_up(gsusb_t *gs) {
      */
     gs->mode_flags = flags;
 
+    reclaim_urbs(gs);
     rc = set_mode(gs, GSUSB_MODE_START, flags);
     if (rc != EOK) return rc;
 
     gs->up = 1;
     for (unsigned i = 0; i < GSUSB_RX_URBS; i++) {
+        if (gs->rx[i].inflight) continue; /* could not be replaced */
         rc = rx_submit(gs, &gs->rx[i]);
         if (rc != EOK) {
             gs->up = 0;
             return rc;
         }
+        listening++;
+    }
+    if (listening == 0) {
+        gs->up = 0;
+        return ENOMEM;
     }
     return EOK;
 }
 
+/* Probe mode: remembers a device so that it is printed once. Caller holds lock. */
+static gsusb_seen_t *probe_remember(gsusb_t *gs, const usbd_device_instance_t *inst) {
+    for (unsigned i = 0; i < gs->nseen; i++) {
+        if (gs->seen[i].path == inst->path && gs->seen[i].devno == inst->devno) return &gs->seen[i];
+    }
+    if (gs->nseen == GSUSB_PROBE_SEEN) return NULL;
+    gs->seen[gs->nseen] = (gsusb_seen_t){.path = inst->path,
+                                         .devno = inst->devno,
+                                         .vid = inst->ident.vendor,
+                                         .pid = inst->ident.device,
+                                         .dclass = inst->ident.dclass};
+    return &gs->seen[gs->nseen++];
+}
+
+static void print_features(uint32_t features) {
+    static const struct {
+        uint32_t    bit;
+        const char *name;
+    } NAMES[] = {
+        {GSUSB_FEATURE_LISTEN_ONLY, "listen-only"},   {GSUSB_FEATURE_LOOP_BACK, "loopback"},
+        {GSUSB_FEATURE_TRIPLE_SAMPLE, "triple sampling"}, {GSUSB_FEATURE_ONE_SHOT, "one-shot"},
+        {GSUSB_FEATURE_HW_TIMESTAMP, "hardware timestamps"}, {GSUSB_FEATURE_IDENTIFY, "identify"},
+        {GSUSB_FEATURE_FD, "CAN FD"},                 {GSUSB_FEATURE_BERR_REPORTING, "bus error reporting"},
+    };
+    int any = 0;
+
+    for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
+        if (features & NAMES[i].bit) {
+            printf("%s%s", any ? ", " : "", NAMES[i].name);
+            any = 1;
+        }
+    }
+    printf("%s (0x%x)\n", any ? "" : "none", (unsigned)features);
+}
+
+/*
+ * Probe mode: prints what an adapter answered. `rc` is the result of opening
+ * its pipes and of query_device(). A device that is not printed here ends up
+ * in the list of other devices. Caller holds lock.
+ */
+static void probe_report(gsusb_t *gs, const usbd_device_instance_t *inst, const gsusb_identity_t *id, int rc) {
+    gsusb_seen_t *seen = probe_remember(gs, inst);
+
+    if (rc == ENXIO) {
+        /* E.g. the firmware-update interface of the adapter: not worth a line. */
+        LOGD("gsusb: interface %u of %04x:%04x has no bulk endpoint pair", (unsigned)inst->iface,
+             (unsigned)inst->ident.vendor, (unsigned)inst->ident.device);
+        return;
+    }
+    if (seen != NULL) seen->reported = 1;
+    printf("%04x:%04x  serial %s  (bus %u, device %u, interface %u)\n", (unsigned)inst->ident.vendor,
+           (unsigned)inst->ident.device, id->serial[0] != '\0' ? id->serial : "(none)", inst->path, inst->devno,
+           (unsigned)inst->iface);
+    if (id->manufacturer[0] != '\0' || id->product[0] != '\0') {
+        printf("    %s%s%s\n", id->manufacturer, id->manufacturer[0] != '\0' && id->product[0] != '\0' ? ", " : "",
+               id->product);
+    }
+    if (rc != EOK) {
+        printf("    does not answer gs_usb requests: %s\n", strerror(rc));
+        return;
+    }
+    gs->probe_found++;
+    printf("    %u channel%s, firmware version %u, hardware version %u\n", gs->dev_cfg.channels,
+           gs->dev_cfg.channels == 1 ? "" : "s", (unsigned)gs->dev_cfg.sw_version, (unsigned)gs->dev_cfg.hw_version);
+    for (unsigned ch = 0; ch < gs->dev_cfg.channels; ch++) {
+        gsusb_bt_const_t btc;
+
+        rc = query_channel(gs, ch, &btc);
+        if (rc != EOK) {
+            printf("    channel %u: no answer to the bit-timing query: %s\n", ch, strerror(rc));
+            continue;
+        }
+        printf("    channel %u: CAN clock %u Hz; tseg1 %u-%u, tseg2 %u-%u, sjw 1-%u, brp %u-%u step %u\n", ch,
+               (unsigned)btc.limits.fclk, (unsigned)btc.limits.tseg1_min, (unsigned)btc.limits.tseg1_max,
+               (unsigned)btc.limits.tseg2_min, (unsigned)btc.limits.tseg2_max, (unsigned)btc.limits.sjw_max,
+               (unsigned)btc.limits.brp_min, (unsigned)btc.limits.brp_max, (unsigned)btc.limits.brp_inc);
+        printf("               features: ");
+        print_features(btc.features);
+    }
+}
+
 static void on_insertion(struct usbd_connection *conn, usbd_device_instance_t *inst) {
-    gsusb_t *gs = instance;
-    int      rc;
+    gsusb_t         *gs = instance;
+    gsusb_identity_t id;
+    int              rc;
 
     if (gs == NULL) return;
 
-    if (!adapter_wanted(gs, inst->ident.vendor, inst->ident.device)) return;
+    LOGD("gsusb: USB device %04x:%04x, class 0x%02x, bus %u device %u, interface %u", (unsigned)inst->ident.vendor,
+         (unsigned)inst->ident.device, (unsigned)inst->ident.dclass, inst->path, inst->devno, (unsigned)inst->iface);
 
     pthread_mutex_lock(&gs->lock);
-    if (gs->dev != NULL) {
+    if (gs->closing || gs->ctrl_urb == NULL) {
         pthread_mutex_unlock(&gs->lock);
-        LOGI("gsusb: ignoring a second adapter (%04x:%04x)", inst->ident.vendor, inst->ident.device);
+        return;
+    }
+    if (!adapter_wanted(gs, inst->ident.vendor, inst->ident.device)) {
+        if (gs->probe) (void)probe_remember(gs, inst);
+        pthread_mutex_unlock(&gs->lock);
+        return;
+    }
+    if (gs->dev != NULL) {
+        /* Another interface of the adapter in use is reported like a device. */
+        int same = inst->path == gs->inst.path && inst->devno == gs->inst.devno;
+
+        pthread_mutex_unlock(&gs->lock);
+        if (!same) {
+            LOGI("gsusb: leaving another adapter alone (%04x:%04x, bus %u device %u)", (unsigned)inst->ident.vendor,
+                 (unsigned)inst->ident.device, inst->path, inst->devno);
+        }
         return;
     }
     rc = usbd_attach(conn, inst, 0, &gs->dev);
     if (rc != EOK) {
         gs->dev = NULL;
         pthread_mutex_unlock(&gs->lock);
-        LOGE("gsusb: cannot attach to %04x:%04x: %s", inst->ident.vendor, inst->ident.device, strerror(rc));
+        LOGE("gsusb: cannot attach to %04x:%04x: %s", (unsigned)inst->ident.vendor, (unsigned)inst->ident.device,
+             strerror(rc));
+        return;
+    }
+    read_identity(gs->dev, &id);
+    if (gs->cfg.usb_serial != NULL && strcasecmp(gs->cfg.usb_serial, id.serial) != 0) {
+        release_device(gs, 0);
+        pthread_mutex_unlock(&gs->lock);
+        LOGI("gsusb: leaving the adapter with serial number '%s' alone (-S asks for '%s')", id.serial,
+             gs->cfg.usb_serial);
         return;
     }
     gs->inst = *inst;
     gs->iface = (uint8_t)inst->iface;
-    snprintf(gs->description, sizeof(gs->description), "gs_usb adapter %04x:%04x", inst->ident.vendor,
-             inst->ident.device);
+    snprintf(gs->description, sizeof(gs->description), "gs_usb adapter %04x:%04x%s%.30s",
+             (unsigned)(inst->ident.vendor & 0xffffu), (unsigned)(inst->ident.device & 0xffffu),
+             id.serial[0] != '\0' ? " serial " : "", id.serial);
 
-    rc = alloc_io(gs);
-    if (rc == EOK) rc = open_pipes(gs, inst);
+    rc = open_pipes(gs, inst);
+    if (gs->probe) {
+        if (rc == EOK) rc = query_device(gs);
+        probe_report(gs, inst, &id, rc);
+        release_device(gs, 0);
+        pthread_mutex_unlock(&gs->lock);
+        return;
+    }
+    if (rc == ENXIO) {
+        release_device(gs, 0);
+        pthread_mutex_unlock(&gs->lock);
+        LOGD("gsusb: interface %u of %s has no bulk endpoint pair", (unsigned)inst->iface, gs->description);
+        return;
+    }
     if (rc == EOK) rc = bring_up(gs);
     if (rc != EOK) {
-        LOGE("gsusb: %s did not start: %s", gs->description, strerror(rc));
-        release_device(gs);
+        release_device(gs, 0);
         pthread_mutex_unlock(&gs->lock);
+        LOGE("gsusb: %s did not start: %s", gs->description, strerror(rc));
         return;
     }
     pthread_mutex_unlock(&gs->lock);
@@ -413,7 +720,7 @@ static void on_removal(struct usbd_connection *conn, usbd_device_instance_t *ins
 
     pthread_mutex_lock(&gs->lock);
     ours = gs->dev != NULL && inst->path == gs->inst.path && inst->devno == gs->inst.devno;
-    if (ours) release_device(gs);
+    if (ours) release_device(gs, 1);
     pthread_mutex_unlock(&gs->lock);
     if (!ours) return;
 
@@ -450,13 +757,29 @@ static int gsusb_start(transport_t *t) {
     parm.funcs = &funcs;
     parm.connect_wait = USBD_CONNECT_WAIT;
 
+    /*
+     * The USB stack may report an adapter that is already plugged in before
+     * usbd_connect() returns. The insertion callback waits on this lock
+     * until the URBs exist.
+     */
+    pthread_mutex_lock(&gs->lock);
     instance = gs;
     rc = usbd_connect(&parm, &gs->conn);
     if (rc != EOK) {
         instance = NULL;
+        gs->conn = NULL;
+        pthread_mutex_unlock(&gs->lock);
         LOGE("gsusb: cannot connect to the USB stack (is io-usb-otg running?): %s", strerror(rc));
         return rc;
     }
+    rc = alloc_io(gs);
+    if (rc != EOK) {
+        free_io(gs); /* the insertion callback now finds no URBs and does nothing */
+        pthread_mutex_unlock(&gs->lock);
+        LOGE("gsusb: cannot allocate USB transfer buffers: %s", strerror(rc));
+        return rc;
+    }
+    pthread_mutex_unlock(&gs->lock);
     return EOK;
 }
 
@@ -471,7 +794,7 @@ static int gsusb_send(transport_t *t, const gcan_frame_t *frame) {
         return ENETDOWN;
     }
     for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) {
-        if (!gs->tx[i].busy) {
+        if (!gs->tx[i].busy && !gs->tx[i].inflight) {
             tx = &gs->tx[i];
             /* The slot index doubles as the echo id. */
             rc = gsusb_encode_host_frame(tx->buf, i, (uint8_t)gs->cfg.channel, frame);
@@ -489,8 +812,9 @@ static int gsusb_send(transport_t *t, const gcan_frame_t *frame) {
     rc = usbd_setup_bulk(tx->urb, URB_DIR_OUT, tx->buf, GSUSB_HOST_FRAME_LEN);
     if (rc == EOK) {
         tx->busy = 1;
+        tx->inflight = 1; /* before the call: the completion may run inside it */
         rc = usbd_io(tx->urb, gs->ep_out, tx_complete, tx, USBD_TIME_INFINITY);
-        if (rc != EOK) tx->busy = 0;
+        if (rc != EOK) tx->busy = tx->inflight = 0;
     }
     if (rc != EOK) gs->tx_errors++;
     pthread_mutex_unlock(&gs->lock);
@@ -546,29 +870,39 @@ static void gsusb_destroy(transport_t *t) {
     gsusb_t *gs = (gsusb_t *)t;
 
     pthread_mutex_lock(&gs->lock);
+    gs->closing = 1;
     if (gs->dev != NULL) {
-        (void)set_mode(gs, GSUSB_MODE_RESET, 0); /* take the adapter off the bus */
-        gs->up = 0;
-        usbd_abort_pipe(gs->ep_in);
-        usbd_abort_pipe(gs->ep_out);
-        release_device(gs);
+        if (gs->up) (void)set_mode(gs, GSUSB_MODE_RESET, 0); /* take the adapter off the bus */
+        release_device(gs, 0);
     }
     pthread_mutex_unlock(&gs->lock);
+    /* Stops the callback threads; the URBs must outlive them. */
     if (gs->conn != NULL) usbd_disconnect(gs->conn);
     instance = NULL;
+    free_io(gs);
     pthread_mutex_destroy(&gs->lock);
     free(gs);
 }
 
 transport_t *transport_gsusb_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx) {
-    gsusb_t *gs = calloc(1, sizeof(*gs));
-    int      rc;
+    gsusb_t            *gs = calloc(1, sizeof(*gs));
+    pthread_mutexattr_t attr;
+    int                 rc;
 
     if (gs == NULL) {
         errno = ENOMEM;
         return NULL;
     }
-    rc = pthread_mutex_init(&gs->lock, NULL);
+    /*
+     * Recursive: aborting a pipe while holding the lock may run the
+     * completion callbacks, which take it too, on the same thread.
+     */
+    rc = pthread_mutexattr_init(&attr);
+    if (rc == 0) {
+        rc = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        if (rc == 0) rc = pthread_mutex_init(&gs->lock, &attr);
+        pthread_mutexattr_destroy(&attr);
+    }
     if (rc != 0) {
         free(gs);
         errno = rc;
@@ -584,4 +918,41 @@ transport_t *transport_gsusb_create(const transport_cfg_t *cfg, const transport_
     gs->ctx = ctx;
     gs->cfg = *cfg;
     return &gs->base;
+}
+
+int transport_gsusb_probe(const transport_cfg_t *cfg) {
+    static const transport_events_t no_events; /* a probe starts no traffic */
+    gsusb_t *gs = (gsusb_t *)transport_gsusb_create(cfg, &no_events, NULL);
+    unsigned found, others = 0;
+    int      rc;
+
+    if (gs == NULL) return errno;
+    gs->probe = 1;
+    rc = gsusb_start(&gs->base);
+    if (rc != EOK) {
+        gsusb_destroy(&gs->base);
+        return rc;
+    }
+    /* Devices already plugged in are reported through the insertion callback. */
+    usleep(GSUSB_PROBE_WAIT_MS * 1000u);
+
+    pthread_mutex_lock(&gs->lock);
+    gs->closing = 1; /* the report is complete; ignore what is plugged in from now on */
+    found = gs->probe_found;
+    for (unsigned i = 0; i < gs->nseen; i++) {
+        const gsusb_seen_t *seen = &gs->seen[i];
+
+        if (seen->reported) continue;
+        if (others++ == 0) printf("Other USB devices:\n");
+        printf("    %04x:%04x  class 0x%02x  (bus %u, device %u)\n", (unsigned)seen->vid, (unsigned)seen->pid,
+               (unsigned)seen->dclass, seen->path, seen->devno);
+    }
+    pthread_mutex_unlock(&gs->lock);
+    if (found == 0) {
+        printf("No gs_usb adapter found%s.\n",
+               cfg->usb_serial != NULL ? " with that serial number" : cfg->usb_vid != 0 ? " with that id" : "");
+    }
+    fflush(stdout);
+    gsusb_destroy(&gs->base);
+    return found > 0 ? EOK : ENODEV;
 }

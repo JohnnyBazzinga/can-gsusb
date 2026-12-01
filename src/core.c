@@ -584,6 +584,7 @@ int driver_run(const options_t *opt) {
     cfg.channel = opt->channel;
     cfg.usb_vid = opt->usb_vid;
     cfg.usb_pid = opt->usb_pid;
+    cfg.usb_serial = opt->usb_serial;
     switch (opt->transport) {
         case TRANSPORT_LOOPBACK:
             d->tp = transport_loopback_create(&cfg, &events, d);

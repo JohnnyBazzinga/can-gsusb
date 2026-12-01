@@ -14,8 +14,9 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > Two drivers on the virtual bus transport exchange frames with each other.
 > It runs as a non-root user under an enforced security policy and is
 > restarted by the High Availability Manager when it dies or hangs.
-> The USB transport builds but has **not yet been run against an adapter**.
-> See [Open points](#open-points).
+> The USB transport has **not yet been run against a real adapter**; so far
+> it is tested against a simulated USB stack and simulated adapters on the
+> build host. See [Open points](#open-points).
 
 ## How it works
 
@@ -51,8 +52,17 @@ Requirements:
 ```sh
 source ~/qnx800/qnxsdp-env.sh
 make                # build/x86_64/can-gsusb and build/aarch64le/can-gsusb
-make test           # host unit tests, no SDP needed
+make test           # host tests, no SDP needed
 ```
+
+`make test` runs two sets of tests on the build host: unit tests of the
+hardware-independent parts (bit timing, wire format, frame queue), and tests
+of the USB transport against a simulated USB stack with simulated adapters
+([`tests/fake_usb`](tests/fake_usb)), under the address and thread
+sanitizers. The second set checks the driver's own logic (start-up sequence,
+flow control, unplugging and plugging in under load, choice between two
+adapters, clean-up); it cannot show that a real adapter or the real USB stack
+behaves like the simulation.
 
 ## Run
 
@@ -92,11 +102,31 @@ of the MID, a 29-bit identifier in bits 0..28.
 With an adapter (the USB stack `io-usb-otg` must be running):
 
 ```sh
+can-gsusb -p                             # list the adapters plugged in, and exit
 can-gsusb -u 0 -b 500000 -U 100:100 &
 ```
 
+`-p` prints each gs_usb adapter with its USB serial number, channel count,
+CAN clock and features, followed by the other USB devices the stack reports.
+An adapter that only shows up among the other devices does not answer as a
+gs_usb device: it may run different firmware (for example slcan, which
+presents a serial port), or have a USB id the driver does not know, in which
+case `-d vid:pid` makes the driver try it.
+
+One driver process serves one adapter. With two adapters of the same kind,
+start one driver for each and tell them apart by serial number:
+
+```sh
+can-gsusb -u 0 -S <serial of the first>  -U 100:100 &
+can-gsusb -u 1 -S <serial of the second> -U 100:100 &
+```
+
+The adapter may be plugged in after the driver has started, and unplugged
+and plugged in again while it runs; the devices under `/dev/can<unit>/`
+stay, and frames sent meanwhile are refused.
+
 Run `can-gsusb -h` for all options (bit rate, sample point, raw or I/O
-mailbox mode, listen-only, adapter selection by `vid:pid`).
+mailbox mode, listen-only, adapter selection by `vid:pid` or serial number).
 
 ## Example clients
 
@@ -147,6 +177,7 @@ echo "[1] 10 w 0x1017 0 u16 500" | canopen-node -u 0 -i 1 -g
 | `policy/can_gsusb_vbus.secpol` | additional rules for the virtual bus |
 | `tools/qcandump.c`, `tools/qcansend.c` | example clients |
 | `tests/test_main.c` | host unit tests |
+| `tests/test_transport.c`, `tests/fake_usb/` | host tests of the USB transport against a simulated USB stack and adapters |
 | `tests/target/` | tests that run on a QNX target |
 | `demo/canopen/` | CANopenNode on the driver: QNX driver layer, node, scripted demo |
 | `image/` | `mkqnximage` extension: driver in the image, started at boot; system policy for secure mode |
@@ -256,9 +287,18 @@ Still to be confirmed on hardware:
 
 1. **Control pipe.** `usbd_open_pipe()` is called with the device descriptor
    to open endpoint 0.
-2. **USB hot-unplug.** URBs still in flight are released in the removal
-   callback; the exact ordering the USB stack expects is untested.
-3. **aarch64le.** Everything so far ran on x86_64 only.
+2. **USB hot-unplug.** The driver never reuses an URB before the USB stack
+   has returned it, and replaces one the stack keeps after an unplug. Which
+   of the two the real stack does, and in which order it reports a removal
+   and the cancelled transfers, is untested; the simulation covers both.
+3. **Two adapters, two drivers.** With `-S`, each driver looks at the serial
+   number of every adapter and lets go of the ones it does not want. Whether
+   the USB stack allows that while another driver is using the adapter is
+   untested.
+4. **USB under the security policy.** All USB memory is allocated at
+   start-up, before root is dropped. What the run-time type needs to attach
+   to an adapter that is plugged in later is not known yet.
+5. **aarch64le.** Everything so far ran on x86_64 only.
 
 ## License
 

@@ -34,6 +34,7 @@ typedef struct transport_cfg {
     unsigned channel;      /* channel index on a multi-channel adapter */
     uint32_t usb_vid;      /* 0 = any known adapter */
     uint32_t usb_pid;
+    const char *usb_serial; /* only the adapter with this serial number; NULL = any */
     int      usb_argc;     /* passed through to usbd_connect() */
     char   **usb_argv;
 } transport_cfg_t;
@@ -68,6 +69,14 @@ struct transport {
 transport_t *transport_loopback_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx);
 transport_t *transport_gsusb_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx);
 transport_t *transport_vbus_create(const transport_cfg_t *cfg, const transport_events_t *ev, void *ctx);
+
+/*
+ * Prints the gs_usb adapters connected to this machine (honouring usb_vid,
+ * usb_pid and usb_serial) and the other USB devices, on stdout. Starts no
+ * CAN traffic. Returns EOK if at least one adapter answered, ENODEV if none
+ * did, or the error that kept it from asking.
+ */
+int transport_gsusb_probe(const transport_cfg_t *cfg);
 
 /* Bit-timing limits of the imaginary controller behind loopback and vbus. */
 const bt_const_t *transport_virtual_limits(void);
