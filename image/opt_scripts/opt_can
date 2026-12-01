@@ -18,7 +18,7 @@ CAN_GSUSB_ID=77
 
 function brief()
 {
-    echo "--can=[no|vbus|loopback|gsusb]"
+    echo "--can=[no|vbus|loopback|gsusb|gsusb:<serial>[,<serial>...]]"
 }
 
 function help()
@@ -31,24 +31,50 @@ function help()
     virtual bus, so what is sent on one is received on the other. 'loopback'
     needs no hardware either: frames sent on /dev/can0/tx1 come back on
     /dev/can0/rx0. 'gsusb' uses a gs_usb (candleLight) USB adapter as /dev/can0
-    and requires --usb=yes. With --secpol the driver runs in the security type
-    can_gsusb_t and HAM in ham_t. Members of the group 'can' may use the CAN
-    devices.
+    and requires --usb=yes. 'gsusb:<serial>,<serial>' starts one driver for
+    each USB serial number given, as /dev/can0, /dev/can1, ... ('can-gsusb -p'
+    on the target lists the serial numbers). With --secpol the driver runs in
+    the security type can_gsusb_t and HAM in ham_t. Members of the group 'can'
+    may use the CAN devices.
 
     The default is vbus.
 EOF
 }
 
+# Splits --can=gsusb:<serial>,<serial> into CAN_MODE and CAN_SERIALS.
+function parse_option()
+{
+    CAN_MODE=${OPT_CAN%%:*}
+    CAN_SERIALS=
+    case "$OPT_CAN" in
+        *:*) CAN_SERIALS=$(echo "${OPT_CAN#*:}" | tr ',' ' ');;
+    esac
+}
+
 function validate()
 {
-    if [ "$OPT_CAN" != no -a "$OPT_CAN" != vbus -a "$OPT_CAN" != loopback -a "$OPT_CAN" != gsusb ]; then
-        echo "--can must be one of no, vbus, loopback or gsusb"
+    parse_option
+    if [ "$CAN_MODE" != no -a "$CAN_MODE" != vbus -a "$CAN_MODE" != loopback -a "$CAN_MODE" != gsusb ]; then
+        echo "--can must be one of no, vbus, loopback, gsusb or gsusb:<serial>[,<serial>...]"
         exit 1
     fi
-    if [ "$OPT_CAN" = no ]; then
+    if [ "$CAN_MODE" != gsusb -a "$OPT_CAN" != "$CAN_MODE" ]; then
+        echo "--can: only gsusb takes serial numbers"
+        exit 1
+    fi
+    case "$CAN_SERIALS" in
+        *[!A-Za-z0-9\ ._-]*)
+            echo "--can: a serial number may hold letters, digits, '.', '_' and '-'"
+            exit 1;;
+    esac
+    if [ "$CAN_MODE" = gsusb -a "$OPT_CAN" != gsusb -a -z "$CAN_SERIALS" ]; then
+        echo "--can=gsusb: the serial number after the colon is missing"
+        exit 1
+    fi
+    if [ "$CAN_MODE" = no ]; then
         exit 0
     fi
-    if [ "$OPT_CAN" = gsusb -a "$OPT_USB" != yes ]; then
+    if [ "$CAN_MODE" = gsusb -a "$OPT_USB" != yes ]; then
         echo "--can=gsusb requires --usb=yes"
         exit 1
     fi
@@ -64,7 +90,8 @@ function validate()
 function configure()
 {
     rm -f output/option_files/*.opt_can
-    if [ "$OPT_CAN" = no ]; then
+    parse_option
+    if [ "$CAN_MODE" = no ]; then
         exit 0
     fi
 
@@ -99,9 +126,17 @@ EOF
     if [ "$OPT_SECPOL" != no -a "$OPT_ARCH" = x86_64 ]; then
         irq_arg="-I 23"
     fi
-    units=0
-    if [ "$OPT_CAN" = vbus ]; then
-        units="0 1"
+    # One "unit[:serial]" word for each driver to start.
+    drivers=0
+    if [ "$CAN_MODE" = vbus ]; then
+        drivers="0 1"
+    elif [ -n "$CAN_SERIALS" ]; then
+        drivers=
+        unit=0
+        for serial in $CAN_SERIALS; do
+            drivers="$drivers $unit:$serial"
+            unit=$((unit + 1))
+        done
     fi
 
     # HAM restarts the driver through 'on', which it needs by full path.
@@ -132,18 +167,23 @@ EOF
 START_P(ham_t) ham
 waitfor /proc/ham
 EOF
-    if [ "$OPT_CAN" = gsusb -a "$OPT_SECPOL" != no ]; then
+    if [ "$CAN_MODE" = gsusb -a "$OPT_SECPOL" != no ]; then
         cat >>$start <<EOF
 setfacl -m user:__CAN_GSUSB_ID__:rw /dev/usb/io-usb-otg
 EOF
     fi
-    for unit in $units; do
+    for driver in $drivers; do
+        unit=${driver%%:*}
+        serial_arg=
+        case "$driver" in
+            *:*) serial_arg="-S ${driver#*:}";;
+        esac
         cat >>$start <<EOF
-START_P(can_gsusb_t) can-gsusb -t $OPT_CAN -u $unit $irq_arg DROPROOT_NP(__CAN_GSUSB_ID__) -H SUBST_P(-P "$on_path -T can_gsusb_t")
+START_P(can_gsusb_t) can-gsusb -t $CAN_MODE -u $unit $serial_arg $irq_arg DROPROOT_NP(__CAN_GSUSB_ID__) -H SUBST_P(-P "$on_path -T can_gsusb_t")
 EOF
         # With an adapter the devices appear whether or not it is plugged in,
         # but nothing is gained by holding up the boot for them.
-        if [ "$OPT_CAN" != gsusb ]; then
+        if [ "$CAN_MODE" != gsusb ]; then
             cat >>$start <<EOF
 waitfor /dev/can$unit/rx0
 EOF

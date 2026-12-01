@@ -33,6 +33,7 @@ mkqnximage --extra-dirs=<path to>/can-gsusb/image --type=qemu --run
 | `vbus` (default) | two drivers, `/dev/can0` and `/dev/can1`, on a virtual bus: what is sent on one is received on the other |
 | `loopback` | one driver, `/dev/can0`; frames sent come back to the sender |
 | `gsusb` | one driver, `/dev/can0`, for a gs_usb (candleLight) USB adapter |
+| `gsusb:<serial>,<serial>` | one driver for each USB serial number given, `/dev/can0`, `/dev/can1`, ...; `can-gsusb -p` on the target lists the serial numbers |
 | `no` | nothing |
 
 After boot, log in and try it:
