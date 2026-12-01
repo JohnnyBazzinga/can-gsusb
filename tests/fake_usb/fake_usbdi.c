@@ -18,6 +18,11 @@
  *   - when an adapter is unplugged, the removal callback comes first and
  *     the cancelled URBs complete after it;
  *   - an adapter can be attached by one client at a time.
+ *
+ * Two things are modelled after what the real stack was seen to do on QNX
+ * 8.0: a refused control request completes with "stall" and the call itself
+ * succeeds; and URBs and buffers belong to the connection, so freeing them
+ * after usbd_disconnect() is a mistake (there it crashes).
  */
 #include <errno.h>
 #include <pthread.h>
@@ -83,6 +88,9 @@ struct adapter {
     packet_t                    held[MAX_PACKETS]; /* echoes not released yet */
     int                         hold;              /* keep echoes back: a busy bus */
     int                         hold_out;          /* take no frames from the host */
+    int                         delay_out;         /* keep back the completions of OUT URBs */
+    struct usbd_urb            *delayed[MAX_WAITING];
+    unsigned                    ndelayed;
     unsigned                    fail_out;          /* frames from the host still to fail */
     struct usbd_urb            *waiting[MAX_WAITING];
     unsigned                    nwaiting;
@@ -170,6 +178,12 @@ static void count_in_pending(adapter_t *ad) {
 
     for (unsigned i = 0; i < ad->nwaiting; i++) n += ad->waiting[i]->pipe == &ad->pipes[1];
     ad->st.in_pending = n;
+}
+
+/* Reports the completions that were kept back. */
+static void flush_delayed(adapter_t *ad) {
+    for (unsigned i = 0; i < ad->ndelayed; i++) push_job(JOB_COMPLETE, ad, 0, ad->delayed[i]);
+    ad->ndelayed = 0;
 }
 
 /* Hands waiting packets to waiting receive URBs. */
@@ -420,6 +434,7 @@ void fake_usb_unplug(int adapter) {
         ad->st.started = 0;
         ad->inq_n = 0;
         if (fk.connected) push_job(JOB_REMOVE, ad, 0, NULL);
+        flush_delayed(ad);
         for (unsigned i = 0; i < ad->nwaiting; i++) {
             if (fk.lose_cancelled) {
                 /* Stays pending for good; using it again is a mistake. */
@@ -537,6 +552,18 @@ void fake_adapter_hold_out(int adapter, int hold) {
     pthread_mutex_unlock(&fk.lock);
 }
 
+void fake_adapter_delay_out_completions(int adapter, int delay) {
+    adapter_t *ad;
+
+    pthread_mutex_lock(&fk.lock);
+    ad = adapter_at(adapter);
+    if (ad != NULL) {
+        ad->delay_out = delay;
+        if (!delay) flush_delayed(ad);
+    }
+    pthread_mutex_unlock(&fk.lock);
+}
+
 void fake_adapter_fail_out(int adapter, unsigned count) {
     adapter_t *ad;
 
@@ -618,6 +645,8 @@ int usbd_disconnect(struct usbd_connection *connection) {
         adapter_t *ad = &fk.ad[i];
         if (ad->st.attached || ad->nwaiting > 0) misuse(__LINE__); /* the client should have let go */
         for (unsigned k = 0; k < ad->nwaiting; k++) ad->waiting[k]->pending = 0;
+        for (unsigned k = 0; k < ad->ndelayed; k++) ad->delayed[k]->pending = 0;
+        ad->ndelayed = 0;
         ad->nwaiting = 0;
         ad->st.attached = 0;
     }
@@ -718,6 +747,7 @@ int usbd_abort_pipe(struct usbd_pipe *pipe) {
     }
     ad->nwaiting = kept;
     count_in_pending(ad);
+    if (pipe == &ad->pipes[2]) flush_delayed(ad);
     pthread_mutex_unlock(&fk.lock);
     /* Completed inside the call, on the caller's thread. */
     for (unsigned i = 0; i < n; i++) {
@@ -738,7 +768,24 @@ struct usbd_urb *usbd_alloc_urb(struct usbd_urb *link) {
 
 struct usbd_urb *usbd_free_urb(struct usbd_urb *urb) {
     pthread_mutex_lock(&fk.lock);
-    if (urb->pending) misuse(__LINE__); /* freed while in flight */
+    if (!fk.connected) misuse(__LINE__); /* its memory went with the connection */
+    for (unsigned i = 0; i < fk.nlost;) {
+        /* The stack forgot this one: nothing will touch it again. */
+        if (fk.lost[i] == urb) fk.lost[i] = fk.lost[--fk.nlost];
+        else i++;
+    }
+    for (unsigned a = 0; a < fk.nad; a++) {
+        for (unsigned i = 0; i < fk.ad[a].nwaiting; i++) {
+            if (fk.ad[a].waiting[i] == urb) misuse(__LINE__); /* still with the adapter */
+        }
+        for (unsigned i = 0; i < fk.ad[a].ndelayed; i++) {
+            if (fk.ad[a].delayed[i] == urb) misuse(__LINE__);
+        }
+    }
+    for (unsigned i = 0; i < fk.jcount; i++) {
+        job_t *job = &fk.jobs[(fk.jhead + i) % MAX_JOBS];
+        if (job->kind == JOB_COMPLETE && job->urb == urb) misuse(__LINE__); /* its completion is still to come */
+    }
     fk.live--;
     pthread_mutex_unlock(&fk.lock);
     free(urb);
@@ -756,6 +803,7 @@ void *usbd_alloc(size_t size) {
 
 void usbd_free(void *ptr) {
     pthread_mutex_lock(&fk.lock);
+    if (!fk.connected) misuse(__LINE__);
     fk.live--;
     pthread_mutex_unlock(&fk.lock);
     free(ptr);
@@ -825,6 +873,9 @@ int usbd_io(struct usbd_urb *urb, struct usbd_pipe *pipe, usbd_done_t func, void
         urb->pending = 1;
         if (ad->hold_out && ad->nwaiting < MAX_WAITING) {
             ad->waiting[ad->nwaiting++] = urb;
+        } else if (ad->delay_out && ad->ndelayed < MAX_WAITING) {
+            bulk_out(ad, urb);
+            ad->delayed[ad->ndelayed++] = urb;
         } else {
             bulk_out(ad, urb);
             push_job(JOB_COMPLETE, ad, 0, urb);

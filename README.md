@@ -14,9 +14,11 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > Two drivers on the virtual bus transport exchange frames with each other.
 > It runs as a non-root user under an enforced security policy and is
 > restarted by the High Availability Manager when it dies or hangs.
-> The USB transport has **not yet been run against a real adapter**; so far
-> it is tested against a simulated USB stack and simulated adapters on the
-> build host. See [Open points](#open-points).
+> The USB transport has **not yet met a real adapter**. It is tested against
+> a simulated USB stack and simulated adapters on the build host, and on
+> QNX 8.0 it has run against the real USB stack with a USB device that is not
+> an adapter, which covers everything up to the first gs_usb answer. See
+> [Open points](#open-points).
 
 ## How it works
 
@@ -285,10 +287,18 @@ manager cannot open its own device to obtain a connection.
 
 ## Open points
 
-Still to be confirmed on hardware:
+Seen to work on QNX 8.0 (x86_64 virtual machine, USB stack `io-usb-otg`
+with the xHCI driver, the virtual machine's USB tablet as the device,
+selected with `-d`): connecting to the stack, the insertion callback,
+attaching, reading descriptors and strings, opening the control pipe with
+the device descriptor, vendor control requests (the tablet refuses them, and
+the refusal is reported as a stall), the driver starting and dropping root
+with the USB connection open, and a clean stop.
 
-1. **Control pipe.** `usbd_open_pipe()` is called with the device descriptor
-   to open endpoint 0.
+Still to be confirmed with an adapter:
+
+1. **gs_usb itself.** The answers of a real adapter to the requests, bulk
+   transfers, the echo of transmitted frames.
 2. **USB hot-unplug.** The driver never reuses an URB before the USB stack
    has returned it, and replaces one the stack keeps after an unplug. Which
    of the two the real stack does, and in which order it reports a removal
@@ -298,8 +308,12 @@ Still to be confirmed on hardware:
    the USB stack allows that while another driver is using the adapter is
    untested.
 4. **USB under the security policy.** All USB memory is allocated at
-   start-up, before root is dropped. What the run-time type needs to attach
-   to an adapter that is plugged in later is not known yet.
+   start-up, before root is dropped. With the tablet, the policy generator
+   recorded one more ability for the start-up type (`channel_connect` to the
+   USB stack's type) and none for the run-time type; and the USB stack reads
+   its clients' memory, so its own type needs `xprocess_mem_read` for the
+   driver's user id. The policy files do not have these rules yet, and an
+   adapter plugged in after start-up has not been tried.
 5. **aarch64le.** Everything so far ran on x86_64 only.
 
 ## License

@@ -50,6 +50,8 @@
 #define GSUSB_STR_LEN       48u   /* USB string descriptors are cut to this */
 #define GSUSB_PROBE_SEEN    16u   /* devices a probe remembers */
 #define GSUSB_PROBE_WAIT_MS 1500u /* time a probe waits for the USB stack to report devices */
+#define GSUSB_DRAIN_TRIES    25u   /* at stop: waits for cancelled transfers to come back, */
+#define GSUSB_DRAIN_STEP_US 10000u /* this long each time */
 #define GSUSB_ABANDONED_MAX 48u   /* URBs the stack never returned, kept to be freed at the end */
 
 /* What the adapter says about itself in its USB string descriptors. */
@@ -362,12 +364,14 @@ static void free_io(gsusb_t *gs) {
         if (gs->rx[i].buf != NULL) usbd_free(gs->rx[i].buf);
         gs->rx[i].urb = NULL;
         gs->rx[i].buf = NULL;
+        gs->rx[i].inflight = 0;
     }
     for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) {
         if (gs->tx[i].urb != NULL) usbd_free_urb(gs->tx[i].urb);
         if (gs->tx[i].buf != NULL) usbd_free(gs->tx[i].buf);
         gs->tx[i].urb = NULL;
         gs->tx[i].buf = NULL;
+        gs->tx[i].inflight = 0;
     }
     if (gs->ctrl_urb != NULL) usbd_free_urb(gs->ctrl_urb);
     if (gs->ctrl_buf != NULL) usbd_free(gs->ctrl_buf);
@@ -866,6 +870,17 @@ static void gsusb_get_info(transport_t *t, transport_info_t *info) {
     pthread_mutex_unlock(&gs->lock);
 }
 
+/* URBs the USB stack has not returned yet. */
+static unsigned urbs_out(gsusb_t *gs) {
+    unsigned n = 0;
+
+    pthread_mutex_lock(&gs->lock);
+    for (unsigned i = 0; i < GSUSB_RX_URBS; i++) n += gs->rx[i].inflight != 0;
+    for (unsigned i = 0; i < GSUSB_TX_SLOTS; i++) n += gs->tx[i].inflight != 0;
+    pthread_mutex_unlock(&gs->lock);
+    return n;
+}
+
 static void gsusb_destroy(transport_t *t) {
     gsusb_t *gs = (gsusb_t *)t;
 
@@ -876,10 +891,21 @@ static void gsusb_destroy(transport_t *t) {
         release_device(gs, 0);
     }
     pthread_mutex_unlock(&gs->lock);
-    /* Stops the callback threads; the URBs must outlive them. */
+
+    /* Give the completions of the cancelled transfers time to arrive. */
+    for (unsigned i = 0; i < GSUSB_DRAIN_TRIES && urbs_out(gs) > 0; i++) usleep(GSUSB_DRAIN_STEP_US);
+
+    /*
+     * URBs and buffers are freed while the connection exists: their memory
+     * belongs to it, and freeing them after usbd_disconnect() crashes. A
+     * completion that still arrives finds its slot empty and does nothing.
+     */
+    pthread_mutex_lock(&gs->lock);
+    free_io(gs);
+    pthread_mutex_unlock(&gs->lock);
+    /* Stops the callback threads. */
     if (gs->conn != NULL) usbd_disconnect(gs->conn);
     instance = NULL;
-    free_io(gs);
     pthread_mutex_destroy(&gs->lock);
     free(gs);
 }

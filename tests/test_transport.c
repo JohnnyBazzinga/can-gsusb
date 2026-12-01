@@ -376,6 +376,40 @@ static void test_flow_control(void) {
     finish(t);
 }
 
+static void test_echo_before_completion(void) {
+    fake_adapter_desc_t desc = fake_candlelight("ORDER");
+    transport_cfg_t     cfg = default_cfg();
+    gcan_frame_t        f = frame(0x100, 0, 1, 0);
+    transport_t        *t;
+    unsigned            ready;
+    int                 a;
+
+    begin("the echo of a frame arrives before the completion of its URB");
+    a = fake_usb_plug(&desc);
+    t = start(&cfg);
+    fake_adapter_delay_out_completions(a, 1);
+    CHECK_EQ(t->send(t, &f), EOK);
+    fake_usb_settle(); /* the echo is in; the URB of slot 0 is still with the stack */
+    ready = REC(tx_ready);
+    for (unsigned i = 0; i < 7; i++) CHECK_EQ(t->send(t, &f), EOK);
+    CHECK_EQ(t->send(t, &f), EAGAIN); /* slot 0 is not free yet, whatever its echo says */
+    fake_usb_settle();
+    CHECK_EQ(state(a).sent, 8);
+
+    fake_adapter_delay_out_completions(a, 0);
+    fake_usb_settle();
+    CHECK(REC(tx_ready) > ready); /* the completions report the slots free */
+    for (unsigned i = 0; i < 8; i++) CHECK_EQ(t->send(t, &f), EOK);
+    fake_usb_settle();
+    CHECK_EQ(state(a).sent, 16);
+
+    /* Stopped while the stack still holds URBs whose frames were echoed. */
+    fake_adapter_delay_out_completions(a, 1);
+    for (unsigned i = 0; i < 4; i++) CHECK_EQ(t->send(t, &f), EOK);
+    fake_usb_settle();
+    finish(t);
+}
+
 static void test_transmit_failures(void) {
     fake_adapter_desc_t desc = fake_candlelight("TXERR");
     transport_cfg_t     cfg = default_cfg();
@@ -958,6 +992,7 @@ int main(void) {
     test_transmit();
     test_receive();
     test_flow_control();
+    test_echo_before_completion();
     test_transmit_failures();
     test_bad_packets();
     test_unplug_replug();

@@ -59,6 +59,12 @@ void fake_adapter_hold_echoes(int adapter, int hold);
 
 /* While held, the adapter does not take frames from the host: its buffer is full. */
 void fake_adapter_hold_out(int adapter, int hold);
+/*
+ * While delayed, frames from the host go out on the bus (and are echoed) but
+ * the completion of their URB is not reported until the delay is lifted: the
+ * echo overtakes the completion.
+ */
+void fake_adapter_delay_out_completions(int adapter, int delay);
 /* The next `count` frames from the host fail on the USB link. */
 void fake_adapter_fail_out(int adapter, unsigned count);
 
