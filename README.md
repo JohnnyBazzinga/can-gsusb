@@ -172,6 +172,7 @@ echo "[1] 10 w 0x1017 0 u16 500" | canopen-node -u 0 -i 1 -g
 | `src/frame_ring.c` | frame queue between threads (host-testable) |
 | `src/mid.h` | CAN identifier ↔ QNX MID conversion |
 | `src/ha.c` | supervision by the High Availability Manager |
+| `src/can-gsusb.use` | usage text, printed by `-h` and by `use can-gsusb` |
 | `policy/can_gsusb.secpol` | security policy rules for the driver |
 | `policy/can_gsusb_ham.secpol` | additional rules for supervision by `ham` |
 | `policy/can_gsusb_vbus.secpol` | additional rules for the virtual bus |
@@ -181,6 +182,7 @@ echo "[1] 10 w 0x1017 0 u16 500" | canopen-node -u 0 -i 1 -g
 | `tests/target/` | tests that run on a QNX target |
 | `demo/canopen/` | CANopenNode on the driver: QNX driver layer, node, scripted demo |
 | `image/` | `mkqnximage` extension: driver in the image, started at boot; system policy for secure mode |
+| `image/rpi5/` | boot image for the Raspberry Pi 5: the QNX BSP image plus the driver |
 
 ## Running under a security policy
 

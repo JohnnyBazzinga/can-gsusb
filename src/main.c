@@ -20,50 +20,10 @@
 #define CAN_GSUSB_VERSION "0.1.0"
 
 static void usage(FILE *out) {
-    fputs(
-        "can-gsusb " CAN_GSUSB_VERSION " - QNX CAN driver for gs_usb (candleLight) USB adapters\n"
-        "\n"
-        "Usage: can-gsusb [options]\n"
-        "\n"
-        "  -t transport  gsusb (default): a USB adapter\n"
-        "                loopback: no hardware; frames sent on tx mailboxes come\n"
-        "                back on rx mailboxes\n"
-        "                vbus: no hardware; all drivers started with -t vbus and\n"
-        "                different units (0 to 7) share one virtual bus\n"
-        "  -u unit       CAN unit number; devices appear under /dev/can<unit>/ (default 0)\n"
-        "  -b bitrate    bus bit rate in bit/s (default 500000)\n"
-        "  -s permille   sample point in tenths of a percent (default 875)\n"
-        "  -m mode       raw (default): one rx and one tx mailbox carrying any frame\n"
-        "                io: several mailboxes, each with its own MID and filter\n"
-        "  -r count      receive mailboxes in io mode (default 2)\n"
-        "  -x count      transmit mailboxes in io mode (default 1)\n"
-        "  -e            mailbox MIDs are 29-bit extended identifiers (default 11-bit)\n"
-        "  -d vid:pid    only use the USB adapter with this vendor:product id (hex)\n"
-        "  -S serial     only use the USB adapter with this serial number; needed\n"
-        "                when two adapters of the same kind are plugged in\n"
-        "  -p            list the adapters plugged in, with their serial numbers and\n"
-        "                what they report, and exit (honours -d and -S)\n"
-        "  -c channel    channel on a multi-channel adapter (default 0)\n"
-        "  -l            listen-only: never transmit or acknowledge\n"
-        "  -L            controller-internal loopback, for testing one adapter alone\n"
-        "  -q count      frames queued per mailbox (default 64)\n"
-        "  -w count      clients that may block on one mailbox (default 16)\n"
-        "  -U user       switch to this user after start-up (name or uid:gid)\n"
-        "  -H            supervise with the High Availability Manager (ham must be\n"
-        "                running): restart the driver if it dies or stops responding\n"
-        "  -P launcher   words put in front of the restart command used with -H,\n"
-        "                starting with a full path, e.g. \"/proc/boot/on -T can_gsusb_t\"\n"
-        "                under a security policy\n"
-        "  -I irq        interrupt number through which the event pulse is registered\n"
-        "                with libcan (default: chosen automatically; never left attached)\n"
-        "  -v            more logging; repeat for debug output\n"
-        "  -f            also log to stderr\n"
-        "  -h            this help\n"
-        "\n"
-        "Example: can-gsusb -u 0 -b 250000 -U 100:100\n"
-        "         canctl -u0,rx0 -r      # read a frame (raw mode devices: rx0, tx1)\n"
-        "MIDs follow canctl: 11-bit ids in bits 18..28, 29-bit ids in bits 0..28.\n",
-        out);
+    /* The text of src/can-gsusb.use, which `use can-gsusb` prints as well. */
+    fputs("can-gsusb " CAN_GSUSB_VERSION "\n"
+#include "usage.inc"
+          , out);
 }
 
 static int parse_uint(const char *text, unsigned long min, unsigned long max, unsigned long *value) {

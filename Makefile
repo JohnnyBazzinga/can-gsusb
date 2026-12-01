@@ -47,10 +47,17 @@ $(BUILD)/aarch64le/q%: tools/q%.c tools/canio.h
 	@mkdir -p $(dir $@)
 	qcc -Vgcc_ntoaarch64le -std=gnu11 $(WARNINGS) $(CFLAGS) -o $@ $<
 
-$(BUILD)/%/can-gsusb: $(SRCS) $(HDRS)
+# The usage text lives in src/can-gsusb.use: it is compiled into the driver
+# for -h, and attached to the binary for the QNX `use` command.
+$(BUILD)/usage.inc: src/can-gsusb.use
+	@mkdir -p $(dir $@)
+	sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%C/can-gsusb/g' -e 's/.*/"&\\n"/' $< >$@
+
+$(BUILD)/%/can-gsusb: $(SRCS) $(HDRS) $(BUILD)/usage.inc
 	@test -n "$(QNX_HOST)" || { echo "QNX_HOST is not set: source qnxsdp-env.sh first"; exit 1; }
 	@mkdir -p $(dir $@)
-	qcc -Vgcc_nto$* -std=gnu11 $(WARNINGS) $(CFLAGS) -Isrc -o $@ $(SRCS) $(LIBS)
+	qcc -Vgcc_nto$* -std=gnu11 $(WARNINGS) $(CFLAGS) -Isrc -I$(BUILD) -o $@ $(SRCS) $(LIBS)
+	usemsg $@ src/can-gsusb.use
 
 # CANopen demonstration (demo/canopen): CANopenNode with a QNX CAN driver
 # layer. The stack is a git submodule: git submodule update --init

@@ -1,0 +1,47 @@
+%C - QNX CAN driver for gs_usb (candleLight) USB adapters
+
+%C [options]
+
+Options:
+  -t transport  gsusb (default): a USB adapter
+                loopback: no hardware; frames sent on tx mailboxes come
+                back on rx mailboxes
+                vbus: no hardware; all drivers started with -t vbus and
+                different units (0 to 7) share one virtual bus
+  -u unit       CAN unit number; devices appear under /dev/can<unit>/ (default 0)
+  -b bitrate    bus bit rate in bit/s (default 500000)
+  -s permille   sample point in tenths of a percent (default 875)
+  -m mode       raw (default): one rx and one tx mailbox carrying any frame
+                io: several mailboxes, each with its own MID and filter
+  -r count      receive mailboxes in io mode (default 2)
+  -x count      transmit mailboxes in io mode (default 1)
+  -e            mailbox MIDs are 29-bit extended identifiers (default 11-bit)
+  -d vid:pid    only use the USB adapter with this vendor:product id (hex)
+  -S serial     only use the USB adapter with this serial number; needed
+                when two adapters of the same kind are plugged in
+  -p            list the adapters plugged in, with their serial numbers and
+                what they report, and exit (honours -d and -S)
+  -c channel    channel on a multi-channel adapter (default 0)
+  -l            listen-only: never transmit or acknowledge
+  -L            controller-internal loopback, for testing one adapter alone
+  -q count      frames queued per mailbox (default 64)
+  -w count      clients that may block on one mailbox (default 16)
+  -U user       switch to this user after start-up (name or uid:gid)
+  -H            supervise with the High Availability Manager (ham must be
+                running): restart the driver if it dies or stops responding
+  -P launcher   words put in front of the restart command used with -H,
+                starting with a full path, e.g. "/proc/boot/on -T can_gsusb_t"
+                under a security policy
+  -I irq        interrupt number through which the event pulse is registered
+                with libcan (default: chosen automatically; never left attached)
+  -v            more logging; repeat for debug output
+  -f            also log to stderr
+  -h            this help
+
+Examples:
+  %C -p                             list the adapters
+  %C -u 0 -b 250000 -U 100:100      one adapter as /dev/can0
+  %C -t vbus -u 0                   no hardware: a node on the virtual bus
+  canctl -u0,rx0 -r                        read a frame (raw mode devices: rx0, tx1)
+
+MIDs follow canctl: 11-bit ids in bits 18..28, 29-bit ids in bits 0..28.
