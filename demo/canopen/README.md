@@ -50,7 +50,9 @@ Each command starts with a sequence number in brackets and the node id it
 addresses; the gateway stops when its input ends.
 
 `demo.sh` runs the same exchange unattended, with a third node listening on
-the bus, and checks the answers and the heartbeats:
+the bus, and checks the answers and the heartbeats. Between two adapters on
+a real bus there is no third node: `CANOPEN_LISTEN=none demo.sh` then checks
+the answers only.
 
 ```
 --- bus traffic seen by a third node (first 24 frames)
