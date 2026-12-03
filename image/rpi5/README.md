@@ -4,9 +4,12 @@
 QNX board support package (BSP) with the CAN driver added and started at
 boot under the High Availability Manager.
 
-> **Status: not yet run on a board.** The image builds and its contents were
-> checked with `dumpifs`. The steps for the SD card and the console below are
-> those of the QNX BSP guide; nothing here has booted yet.
+> **Status: boots, not yet with an adapter.** On a Raspberry Pi 5 the image
+> boots from an SD card prepared as below, gets an address by DHCP, accepts
+> SSH logins, and starts the High Availability Manager and one driver as a
+> non-root user. The tests in [`tests/target`](../../tests/target) and the
+> CANopen demonstration pass on the board over the virtual bus. No adapter
+> has been plugged into the board yet.
 
 ## Build the image
 
@@ -72,6 +75,7 @@ as `qnxuser` (and use `su`), or as root with a key given in `SSH_KEYS`.
 ## After boot
 
 ```sh
+ifconfig cgem0                    # on the console: the address DHCP gave
 can-gsusb -p                      # the adapters and their serial numbers
 ls /dev/can0 /dev/can1 /proc/ham  # devices and the HAM entities
 ```

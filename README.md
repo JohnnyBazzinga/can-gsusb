@@ -14,6 +14,9 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > Two drivers on the virtual bus transport exchange frames with each other.
 > It runs as a non-root user under an enforced security policy and is
 > restarted by the High Availability Manager when it dies or hangs.
+> On a Raspberry Pi 5 (aarch64le) the image of [`image/rpi5`](image/rpi5)
+> boots, starts the driver under the High Availability Manager, and the
+> target tests and the CANopen demonstration pass on the virtual bus.
 > The USB transport has **not yet met a real adapter**. It is tested against
 > a simulated USB stack and simulated adapters on the build host, and on
 > QNX 8.0 it has run against the real USB stack with a USB device that is not
@@ -318,7 +321,10 @@ Still to be confirmed with an adapter:
    the generator record nothing for the run-time type. The policy files do
    not have the USB rules yet, and all of this was observed with the policy
    not enforced.
-5. **aarch64le.** Everything so far ran on x86_64 only.
+5. **USB on the Raspberry Pi 5.** On the board the driver has connected to
+   the USB stack and found no adapter, nothing more. Everything about USB
+   above was seen on x86_64. The security policy has not been used on the
+   board either: the BSP image runs without one.
 
 ## License
 
