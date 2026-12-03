@@ -25,6 +25,10 @@
 #   CAN_BITRATE   bus bit rate in bit/s (default 500000)
 #   SSH_KEYS      a file of SSH public keys that may log in as root (the
 #                 image's sshd refuses root logins by password)
+#   UART4_CONSOLE yes: also start the BSP's console on the 40-pin header
+#                 (pin 32 transmits, pin 33 receives, 115200 baud), a root
+#                 shell without a login, and print the network address
+#                 there. For when nothing is plugged into the debug UART.
 #
 # The BSP's build file is not changed: a copy gets the group `can`, the
 # files below, and a /scripts/board_startup.sh, which the BSP's start-up
@@ -56,12 +60,40 @@ done
 [ -f "$QNX_TARGET/aarch64le/bin/canctl" ] || fail "canctl not found: install the QNX SDP CAN package"
 case "$CAN_SERIALS" in *[!A-Za-z0-9,._-]*) fail "CAN_SERIALS may hold letters, digits, '.', '_', '-' and commas";; esac
 case "$bitrate" in ''|*[!0-9]*) fail "CAN_BITRATE must be a number";; esac
+case "${UART4_CONSOLE:-no}" in yes|no) ;; *) fail "UART4_CONSOLE must be yes or no";; esac
 keys=
 if [ -n "$SSH_KEYS" ]; then
     [ -f "$SSH_KEYS" ] || fail "SSH_KEYS: no such file: $SSH_KEYS"
     case "$SSH_KEYS" in /*) keys=$SSH_KEYS;; *) keys=$(pwd)/$SSH_KEYS;; esac
 fi
 grep -q '^qnxuser:x:1000$' "$bsp/images/rpi5.build" || fail "the BSP's /etc/group is not as expected; cannot add the group 'can'"
+
+# Lines for the start-up script when the console on the header is wanted.
+# A backslash is written twice: mkifs takes one away.
+console_start=
+console_report=
+if [ "${UART4_CONSOLE:-no}" = yes ]; then
+    grep -q '^uart4_console.sh = ' "$bsp/images/rpi5.build" || fail "the BSP has no uart4_console.sh; cannot honour UART4_CONSOLE"
+    console_start='
+# A root shell on the 40-pin header: pin 32 transmits, pin 33 receives.
+ksh /proc/boot/uart4_console.sh >/dev/null 2>&1 &
+waitfor /dev/ser4 5
+'
+    console_report='
+# Tell that console which address DHCP gave, once there is one.
+(
+    n=0
+    while [ $n -lt 30 ]; do
+        addr=$(ifconfig cgem0 2>/dev/null | sed -n "s/^.*inet \\([0-9.]*\\) netmask.*/\\1/p")
+        [ -n "$addr" ] && break
+        sleep 1
+        n=$((n + 1))
+    done
+    [ -n "$addr" ] || addr="none yet"
+    echo "can-gsusb image: network address $addr; CAN devices:" /dev/can* >/dev/ser4
+) &
+'
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -101,7 +133,7 @@ $(echo "$CAN_SERIALS" | tr ',' '\n')
 # Run by the BSP's start-up, after the USB stack. Starts the High Availability
 # Manager and one CAN driver for each adapter; each driver drops to uid $uid
 # and is restarted by HAM if it dies or stops responding.
-
+$console_start
 echo "Starting the High Availability Manager and the CAN driver ..."
 ham
 waitfor /proc/ham 5
@@ -121,7 +153,7 @@ if [ \$unit -eq 0 ]; then
     # No adapter with a serial number yet: /dev/can0 serves the first one plugged in.
     can-gsusb -u 0 -b $bitrate -U $uid:$uid -H
 fi
-}
+$console_report}
 EOF
 
 if [ -n "$keys" ]; then

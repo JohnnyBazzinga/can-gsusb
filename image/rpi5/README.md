@@ -33,6 +33,7 @@ Settings, as environment variables:
 | `CAN_SERIALS` | USB serial numbers of the adapters, separated by commas: the first becomes `/dev/can0`, the second `/dev/can1`. Without it, one driver is started for each adapter plugged in at boot, in the order the USB stack reports them. |
 | `CAN_BITRATE` | bus bit rate in bit/s (default 500000) |
 | `SSH_KEYS` | file of SSH public keys that may log in as root; the image's `sshd` refuses root logins by password |
+| `UART4_CONSOLE` | `yes`: a second console on the 40-pin header, for when nothing is plugged into the debug UART (see below) |
 
 The script does not change the BSP. It builds from a copy of the BSP's build
 file with three additions: the group `can` (with `qnxuser` as a member), the
@@ -68,9 +69,22 @@ From the QNX guide for this BSP
    parity, one stop bit, no flow control. It gives a root shell without a
    login.
 
+With `UART4_CONSOLE=yes` the image also starts the BSP's console on the
+40-pin header: pin 32 transmits, pin 33 receives, pin 34 is ground, same
+serial settings. It is a root shell without a login as well, it appears
+after start-up (the boot messages only go to the debug UART), and the
+image prints its network address there once DHCP has given one.
+
 The image asks for a network address by DHCP on the Ethernet port and starts
 `sshd`. Accounts: `root` / `root` and `qnxuser` / `qnxuser`; over SSH, log in
 as `qnxuser` (and use `su`), or as root with a key given in `SSH_KEYS`.
+
+To replace the image later without taking the card out, on the board:
+
+```sh
+mount -t dos /dev/sd0t12 /mnt/boot    # the card's boot partition
+cp /tmp/ifs-rpi5.bin /mnt/boot/ifs-rpi5.bin && umount /mnt/boot && shutdown
+```
 
 ## After boot
 
