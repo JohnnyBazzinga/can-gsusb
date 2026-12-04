@@ -8,20 +8,19 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 `/dev/can<unit>/`, usable with the standard `canctl` utility and the
 `CAN_DEVCTL_*` API, without a HAT or an SPI controller.
 
-> **Status: early development.** The driver runs on QNX 8.0 x86_64 with the
-> loopback transport: frames written with `canctl` are read back, blocking
-> readers are woken, I/O-mode filters route by MID, and shutdown is clean.
-> Two drivers on the virtual bus transport exchange frames with each other.
-> It runs as a non-root user under an enforced security policy and is
-> restarted by the High Availability Manager when it dies or hangs.
-> On a Raspberry Pi 5 (aarch64le) the image of [`image/rpi5`](image/rpi5)
-> boots, starts the driver under the High Availability Manager, and the
-> target tests and the CANopen demonstration pass on the virtual bus.
-> The USB transport has **not yet met a real adapter**. It is tested against
-> a simulated USB stack and simulated adapters on the build host, and on
-> QNX 8.0 it has run against the real USB stack with a USB device that is not
-> an adapter, which covers everything up to the first gs_usb answer. See
-> [Open points](#open-points).
+> **Status: works with real adapters; still in development.** On a
+> Raspberry Pi 5 (aarch64le) with two candleLight adapters wired to each
+> other, the image of [`image/rpi5`](image/rpi5) boots and starts one driver
+> for each adapter, as a non-root user and under the High Availability
+> Manager. Frames cross the bus in both directions (11-bit, 29-bit, empty),
+> the CANopen demonstration runs over it, and a killed driver is restarted
+> and has its adapter working again.
+> Without hardware, the same driver runs on the loopback and virtual bus
+> transports, on the Pi and on x86_64, where it also runs under an enforced
+> security policy. The USB transport is also tested against a simulated USB
+> stack and simulated adapters on the build host.
+> Not done yet: USB under the enforced security policy, and unplugging an
+> adapter while it is in use. See [Open points](#open-points).
 
 ## How it works
 
@@ -290,41 +289,51 @@ manager cannot open its own device to obtain a connection.
 
 ## Open points
 
-Seen to work on QNX 8.0 (x86_64 virtual machine, USB stack `io-usb-otg`
-with the xHCI driver; the devices were the virtual machine's USB tablet and
-a USB flash drive, selected with `-d`): connecting to the stack, the
-insertion callback, attaching, reading descriptors and the serial number,
-opening the control pipe with the device descriptor and the bulk pipes,
-vendor control requests (both devices refuse them, and the refusal is
-reported as a stall), the driver starting and dropping root with the USB
-connection open, a clean stop, and the same sequence for a device plugged
-in again long after root was dropped.
+Seen to work on QNX 8.0, on a Raspberry Pi 5 (USB stack `io-usb-otg` with
+the `dwc3-xhci` driver) with two candleLight adapters (1d50:606f, firmware
+version 2, 48 MHz CAN clock) wired to each other at 500 kbit/s:
 
-Still to be confirmed with an adapter:
+- the adapters answer the gs_usb requests; `can-gsusb -p` prints what they
+  report;
+- frames go out and come in over the bulk endpoints, between the two
+  adapters and with one adapter alone in controller loopback (`-L`); every
+  one of 1000 frames sent in a row from one adapter arrived at the other;
+- two drivers, each given its adapter by serial number (`-S`), run side by
+  side. An adapter in use cannot be attached by a second program: the other
+  driver, and `-p`, report it as in use and leave it alone;
+- the drivers start at boot, drop to a non-root user, and are restarted by
+  the High Availability Manager after `kill -9`, with the adapter working
+  again;
+- the CANopen demonstration (`CANOPEN_LISTEN=none`) passes over the wire.
 
-1. **gs_usb itself.** The answers of a real adapter to the requests, bulk
-   transfers, the echo of transmitted frames.
-2. **USB hot-unplug.** The driver never reuses an URB before the USB stack
-   has returned it, and replaces one the stack keeps after an unplug. Which
-   of the two the real stack does, and in which order it reports a removal
-   and the cancelled transfers, is untested; the simulation covers both.
-3. **Two adapters, two drivers.** With `-S`, each driver looks at the serial
-   number of every adapter and lets go of the ones it does not want. Whether
-   the USB stack allows that while another driver is using the adapter is
-   untested.
-4. **USB under the security policy.** All USB memory is allocated at
-   start-up, before root is dropped. With the tablet, the policy generator
-   recorded one more ability for the start-up type (`channel_connect` to the
-   USB stack's type) and none for the run-time type; and the USB stack reads
-   its clients' memory, so its own type needs `xprocess_mem_read` for the
-   driver's user id. Plugging the flash drive in again after start-up made
-   the generator record nothing for the run-time type. The policy files do
-   not have the USB rules yet, and all of this was observed with the policy
-   not enforced.
-5. **USB on the Raspberry Pi 5.** On the board the driver has connected to
-   the USB stack and found no adapter, nothing more. Everything about USB
-   above was seen on x86_64. The security policy has not been used on the
-   board either: the BSP image runs without one.
+One thing the adapters did that the simulation did not: after a driver has
+used an adapter and stopped, the first control request of the next driver
+is not answered (it times out; the following ones are answered). The driver
+now sends the one optional request first, with a short timeout, and repeats
+the first required one. The simulated adapters can do the same.
+
+Earlier, on an x86_64 virtual machine with USB devices that are not
+adapters (selected with `-d`), the same code was seen to connect to the USB
+stack, attach, read descriptors, be refused cleanly, and handle a device
+plugged in again long after root was dropped.
+
+Still open:
+
+1. **USB hot-unplug with a real adapter.** The driver never reuses an URB
+   before the USB stack has returned it, and replaces one the stack keeps
+   after an unplug. Which of the two the real stack does, and in which order
+   it reports a removal and the cancelled transfers, is untested with an
+   adapter; the simulation covers both.
+2. **USB under the security policy.** All USB memory is allocated at
+   start-up, before root is dropped. On the virtual machine, with the policy
+   generator, the start-up type needed one more ability (`channel_connect`
+   to the USB stack's type) and the run-time type none; and the USB stack
+   reads its clients' memory, so its own type needs `xprocess_mem_read` for
+   the driver's user id. The policy files do not have the USB rules yet, and
+   the Raspberry Pi image runs without a security policy.
+3. **CAN error states.** What the driver reports when the bus is
+   disconnected or shorted (error frames, bus-off) has not been exercised
+   with hardware.
 
 ## License
 

@@ -4,12 +4,13 @@
 QNX board support package (BSP) with the CAN driver added and started at
 boot under the High Availability Manager.
 
-> **Status: boots, not yet with an adapter.** On a Raspberry Pi 5 the image
-> boots from an SD card prepared as below, gets an address by DHCP, accepts
-> SSH logins, and starts the High Availability Manager and one driver as a
-> non-root user. The tests in [`tests/target`](../../tests/target) and the
-> CANopen demonstration pass on the board over the virtual bus. No adapter
-> has been plugged into the board yet.
+> **Status: works on the board.** On a Raspberry Pi 5 with two candleLight
+> adapters the image boots from an SD card prepared as below, gets an
+> address by DHCP, accepts SSH logins, and starts the High Availability
+> Manager and one driver for each adapter as a non-root user; frames cross
+> the wire between `/dev/can0` and `/dev/can1`. The tests in
+> [`tests/target`](../../tests/target) pass on the board over the virtual
+> bus.
 
 ## Build the image
 

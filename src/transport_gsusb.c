@@ -46,6 +46,10 @@
 #define GSUSB_RX_BUF_LEN    64u   /* one full-speed bulk packet */
 #define GSUSB_CTRL_BUF_LEN  64u
 #define GSUSB_CTRL_TIMEOUT  1000u /* ms */
+#define GSUSB_FIRST_TIMEOUT 100u  /* ms, for the first request after attaching (see query_device) */
+#define GSUSB_CONFIG_TRIES  3u    /* times the first required request is sent if it is not answered */
+#define GSUSB_ATTACH_TRIES  6u    /* times an attach is tried while another program holds the device, */
+#define GSUSB_ATTACH_STEP_US 40000u /* this far apart */
 #define GSUSB_MAX_RX_ERRORS 8u    /* consecutive failures before giving up on an URB */
 #define GSUSB_STR_LEN       48u   /* USB string descriptors are cut to this */
 #define GSUSB_PROBE_SEEN    16u   /* devices a probe remembers */
@@ -65,6 +69,7 @@ typedef struct gsusb_seen {
     uint8_t  path, devno;
     uint32_t vid, pid, dclass;
     int      reported; /* printed as an adapter; otherwise listed as "other" */
+    int      busy;     /* could not be looked at: another program is using it */
 } gsusb_seen_t;
 
 typedef struct gsusb gsusb_t;
@@ -162,20 +167,21 @@ static int urb_result(struct usbd_urb *urb, uint32_t *len, uint32_t *raw) {
     switch (status & USBD_URB_STATUS_MASK) {
         case USBD_STATUS_CMP:
             return EOK;
-        case USBD_STATUS_TIMEOUT:
-            return ETIMEDOUT;
-        case USBD_STATUS_ABORTED:
-            return ECANCELED;
         default:
-            return EIO;
+            break;
     }
+    /* The stack reports a timeout together with "completed with error". */
+    if (status & USBD_STATUS_TIMEOUT) return ETIMEDOUT;
+    if (status & USBD_STATUS_ABORTED) return ECANCELED;
+    return EIO;
 }
 
 /*
  * One vendor request on the control endpoint, blocking until it completes.
  * For `dir_in` requests the reply is left in gs->ctrl_buf. Caller holds lock.
  */
-static int ctrl_request(gsusb_t *gs, int dir_in, uint8_t request, uint16_t value, const uint8_t *out, uint32_t len) {
+static int ctrl_request_within(gsusb_t *gs, int dir_in, uint8_t request, uint16_t value, const uint8_t *out,
+                               uint32_t len, uint32_t timeout_ms) {
     uint32_t done = 0, raw = 0;
     int      rc;
 
@@ -184,12 +190,16 @@ static int ctrl_request(gsusb_t *gs, int dir_in, uint8_t request, uint16_t value
 
     rc = usbd_setup_vendor(gs->ctrl_urb, (dir_in ? URB_DIR_IN : URB_DIR_OUT) | URB_SHORT_XFER_OK, request,
                            USB_RECIPIENT_INTERFACE | USB_TYPE_VENDOR, value, gs->iface, gs->ctrl_buf, len);
-    if (rc == EOK) rc = usbd_io(gs->ctrl_urb, gs->ep0, NULL, NULL, GSUSB_CTRL_TIMEOUT);
+    if (rc == EOK) rc = usbd_io(gs->ctrl_urb, gs->ep0, NULL, NULL, timeout_ms);
     if (rc == EOK) rc = urb_result(gs->ctrl_urb, &done, &raw);
     if (rc == EOK && dir_in && done < len) rc = EIO;
     LOGD("gsusb: control request %u %s, value %u, %u byte(s): %s (%u transferred, URB status 0x%08x)", request,
          dir_in ? "in" : "out", value, (unsigned)len, rc == EOK ? "ok" : strerror(rc), (unsigned)done, (unsigned)raw);
     return rc;
+}
+
+static int ctrl_request(gsusb_t *gs, int dir_in, uint8_t request, uint16_t value, const uint8_t *out, uint32_t len) {
+    return ctrl_request_within(gs, dir_in, request, value, out, len, GSUSB_CTRL_TIMEOUT);
 }
 
 static int set_mode(gsusb_t *gs, uint32_t mode, uint32_t flags) {
@@ -470,11 +480,25 @@ static int query_device(gsusb_t *gs) {
     uint8_t msg[GSUSB_HOST_FORMAT_LEN];
     int     rc;
 
-    /* Tells the adapter the host is little-endian. Current firmware ignores it. */
+    /*
+     * The first control request after attaching can go unanswered. Seen with
+     * candleLight firmware on a Raspberry Pi 5 whenever an earlier driver
+     * instance had started the adapter and stopped in the regular way (not
+     * when it was killed): the first request, whichever it is and however
+     * long after, times out, and the next ones are answered.
+     *
+     * So the first request is the one that may be lost: it tells the adapter
+     * the host is little-endian, which current firmware ignores. It gets a
+     * short timeout. The first request that matters is sent again if it
+     * times out.
+     */
     gsusb_encode_host_format(msg);
-    (void)ctrl_request(gs, 0, GSUSB_REQ_HOST_FORMAT, 1, msg, sizeof(msg));
+    (void)ctrl_request_within(gs, 0, GSUSB_REQ_HOST_FORMAT, 1, msg, sizeof(msg), GSUSB_FIRST_TIMEOUT);
 
-    rc = ctrl_request(gs, 1, GSUSB_REQ_DEVICE_CONFIG, 1, NULL, GSUSB_DEVICE_CONFIG_LEN);
+    for (unsigned attempt = 1;; attempt++) {
+        rc = ctrl_request(gs, 1, GSUSB_REQ_DEVICE_CONFIG, 1, NULL, GSUSB_DEVICE_CONFIG_LEN);
+        if (rc != ETIMEDOUT || attempt == GSUSB_CONFIG_TRIES) break;
+    }
     if (rc != EOK) return rc;
     gsusb_decode_device_config(gs->ctrl_buf, GSUSB_DEVICE_CONFIG_LEN, &gs->dev_cfg);
     return EOK;
@@ -665,12 +689,31 @@ static void on_insertion(struct usbd_connection *conn, usbd_device_instance_t *i
         }
         return;
     }
-    rc = usbd_attach(conn, inst, 0, &gs->dev);
+    /*
+     * Another driver instance that is looking for its own adapter holds this
+     * one for a moment while it reads the serial number, so "busy" is tried
+     * again a few times. An adapter that stays busy belongs to someone else.
+     */
+    for (unsigned attempt = 1;; attempt++) {
+        rc = usbd_attach(conn, inst, 0, &gs->dev);
+        if (rc != EBUSY || attempt == GSUSB_ATTACH_TRIES) break;
+        usleep(GSUSB_ATTACH_STEP_US);
+    }
     if (rc != EOK) {
         gs->dev = NULL;
+        if (rc == EBUSY && gs->probe) {
+            gsusb_seen_t *seen = probe_remember(gs, inst);
+
+            if (seen != NULL) seen->busy = 1;
+        }
         pthread_mutex_unlock(&gs->lock);
-        LOGE("gsusb: cannot attach to %04x:%04x: %s", (unsigned)inst->ident.vendor, (unsigned)inst->ident.device,
-             strerror(rc));
+        if (rc == EBUSY) {
+            LOGI("gsusb: leaving %04x:%04x (bus %u device %u) alone: another program is using it",
+                 (unsigned)inst->ident.vendor, (unsigned)inst->ident.device, inst->path, inst->devno);
+        } else {
+            LOGE("gsusb: cannot attach to %04x:%04x: %s", (unsigned)inst->ident.vendor,
+                 (unsigned)inst->ident.device, strerror(rc));
+        }
         return;
     }
     read_identity(gs->dev, &id);
@@ -970,8 +1013,9 @@ int transport_gsusb_probe(const transport_cfg_t *cfg) {
 
         if (seen->reported) continue;
         if (others++ == 0) printf("Other USB devices:\n");
-        printf("    %04x:%04x  class 0x%02x  (bus %u, device %u)\n", (unsigned)seen->vid, (unsigned)seen->pid,
-               (unsigned)seen->dclass, seen->path, seen->devno);
+        printf("    %04x:%04x  class 0x%02x  (bus %u, device %u)%s\n", (unsigned)seen->vid, (unsigned)seen->pid,
+               (unsigned)seen->dclass, seen->path, seen->devno,
+               seen->busy ? "  in use by another program, such as a running can-gsusb" : "");
     }
     pthread_mutex_unlock(&gs->lock);
     if (found == 0) {

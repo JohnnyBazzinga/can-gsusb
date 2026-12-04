@@ -781,6 +781,94 @@ static void test_adapter_refuses(void) {
     finish(t);
 }
 
+/*
+ * Real adapters were seen to leave the first control request after an attach
+ * unanswered when an earlier driver instance had used them.
+ */
+static void test_lost_first_requests(void) {
+    fake_adapter_desc_t desc = fake_candlelight("LOST");
+    transport_cfg_t     cfg = default_cfg();
+    gcan_frame_t        f = frame(0x123, 0, 2, 0x10);
+    transport_t        *t;
+    int                 a;
+
+    begin("adapter that does not answer the first request");
+    a = fake_usb_plug(&desc);
+    fake_adapter_lose_requests(a, 1);
+    t = start(&cfg);
+    CHECK_EQ(REC(link_up), 1);
+    CHECK_EQ(state(a).started, 1);
+    CHECK_EQ(t->send(t, &f), EOK);
+    fake_usb_settle();
+    CHECK_EQ(state(a).sent, 1);
+    CHECK_EQ(REC(log_errors), 0);
+    finish(t);
+
+    begin("adapter that does not answer the first two requests");
+    a = fake_usb_plug(&desc);
+    fake_adapter_lose_requests(a, 2);
+    t = start(&cfg);
+    CHECK_EQ(REC(link_up), 1);
+    CHECK_EQ(state(a).started, 1);
+    CHECK_EQ(REC(log_errors), 0);
+    finish(t);
+
+    begin("adapter that answers nothing is given up, and works when plugged in again");
+    a = fake_usb_plug(&desc);
+    fake_adapter_lose_requests(a, 1000);
+    t = start(&cfg);
+    CHECK_EQ(REC(link_up), 0);
+    CHECK_EQ(state(a).started, 0);
+    CHECK_EQ(state(a).attached, 0);
+    CHECK(REC(log_errors) > 0);
+    fake_usb_unplug(a);
+    fake_usb_settle();
+    a = fake_usb_plug(&desc);
+    fake_usb_settle();
+    CHECK_EQ(REC(link_up), 1);
+    CHECK_EQ(state(a).started, 1);
+    finish(t);
+}
+
+static int run_probe(const transport_cfg_t *cfg, char *out, size_t size);
+
+/* Two drivers, each looking for its own adapter, get in each other's way. */
+static void test_adapter_busy(void) {
+    fake_adapter_desc_t desc = fake_candlelight("BUSY");
+    transport_cfg_t     cfg = default_cfg();
+    char                out[4096];
+    transport_t        *t;
+    int                 a;
+
+    begin("adapter another program holds for a moment");
+    a = fake_usb_plug(&desc);
+    fake_adapter_busy(a, 3);
+    t = start(&cfg);
+    CHECK_EQ(REC(link_up), 1);
+    CHECK_EQ(state(a).started, 1);
+    CHECK_EQ(REC(log_errors), 0);
+    finish(t);
+
+    begin("adapter another program keeps");
+    a = fake_usb_plug(&desc);
+    fake_adapter_busy(a, 1000);
+    t = start(&cfg);
+    CHECK_EQ(REC(link_up), 0);
+    CHECK_EQ(state(a).attaches, 0);
+    CHECK_EQ(REC(log_errors), 0); /* not a fault: it is someone else's */
+    finish(t);
+
+    begin("probe says that an adapter is in use");
+    a = fake_usb_plug(&desc);
+    fake_adapter_busy(a, 1000);
+    CHECK_EQ(run_probe(&cfg, out, sizeof(out)), ENODEV);
+    CHECK(strstr(out, "1d50:606f") != NULL);
+    CHECK(strstr(out, "in use by another program") != NULL);
+    CHECK_EQ(state(a).attaches, 0);
+    CHECK_EQ(fake_usb_live_allocations(), 0);
+    CHECK_EQ(fake_usb_misuse(), 0);
+}
+
 static void test_set_timing(void) {
     fake_adapter_desc_t  desc = fake_candlelight("BT");
     transport_cfg_t      cfg = default_cfg();
@@ -1001,6 +1089,8 @@ int main(void) {
     test_interface_order();
     test_which_devices();
     test_adapter_refuses();
+    test_lost_first_requests();
+    test_adapter_busy();
     test_set_timing();
     test_destroy_in_flight();
     test_hotplug_under_load();

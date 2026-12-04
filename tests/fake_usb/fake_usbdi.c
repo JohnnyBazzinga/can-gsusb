@@ -92,6 +92,8 @@ struct adapter {
     struct usbd_urb            *delayed[MAX_WAITING];
     unsigned                    ndelayed;
     unsigned                    fail_out;          /* frames from the host still to fail */
+    unsigned                    lose_ctrl;         /* control requests still to go unanswered */
+    unsigned                    busy_attach;       /* attach attempts still to be refused as busy */
     struct usbd_urb            *waiting[MAX_WAITING];
     unsigned                    nwaiting;
     uint8_t                     sent[MAX_PACKETS][FRAME_LEN];
@@ -218,8 +220,13 @@ static void control(adapter_t *ad, struct usbd_urb *urb) {
     uint8_t *p = urb->addr;
     int      in = (urb->flags & URB_DIR_IN) != 0;
 
-    urb->status = USBD_STATUS_CMP_ERR | USBD_STATUS_STALL;
     urb->done = 0;
+    if (ad->lose_ctrl > 0) {
+        ad->lose_ctrl--;
+        urb->status = USBD_STATUS_CMP_ERR | USBD_STATUS_TIMEOUT;
+        return;
+    }
+    urb->status = USBD_STATUS_CMP_ERR | USBD_STATUS_STALL;
     if (ad->desc.kind != FAKE_GSUSB) return;
     if (urb->rtype != (USB_TYPE_VENDOR | USB_RECIPIENT_INTERFACE) || urb->index != 0) return;
 
@@ -573,6 +580,24 @@ void fake_adapter_fail_out(int adapter, unsigned count) {
     pthread_mutex_unlock(&fk.lock);
 }
 
+void fake_adapter_lose_requests(int adapter, unsigned count) {
+    adapter_t *ad;
+
+    pthread_mutex_lock(&fk.lock);
+    ad = adapter_at(adapter);
+    if (ad != NULL) ad->lose_ctrl = count;
+    pthread_mutex_unlock(&fk.lock);
+}
+
+void fake_adapter_busy(int adapter, unsigned count) {
+    adapter_t *ad;
+
+    pthread_mutex_lock(&fk.lock);
+    ad = adapter_at(adapter);
+    if (ad != NULL) ad->busy_attach = count;
+    pthread_mutex_unlock(&fk.lock);
+}
+
 unsigned fake_usb_misuse_line(void) {
     return first_misuse_line;
 }
@@ -666,6 +691,9 @@ int usbd_attach(struct usbd_connection *connection, usbd_device_instance_t *inst
 
         if (ad->devno != instance->devno || !ad->st.present) continue;
         if (ad->st.attached) {
+            rc = EBUSY;
+        } else if (ad->busy_attach > 0) {
+            ad->busy_attach--;
             rc = EBUSY;
         } else {
             ad->st.attached = 1;

@@ -67,6 +67,14 @@ void fake_adapter_hold_out(int adapter, int hold);
 void fake_adapter_delay_out_completions(int adapter, int delay);
 /* The next `count` frames from the host fail on the USB link. */
 void fake_adapter_fail_out(int adapter, unsigned count);
+/*
+ * The next `count` control requests are not answered: they time out, with the
+ * status the QNX 8.0 stack was seen to report (timeout and completed with
+ * error together). Real adapters lose the first request in some situations.
+ */
+void fake_adapter_lose_requests(int adapter, unsigned count);
+/* The next `count` attempts to attach find the adapter held by another program. */
+void fake_adapter_busy(int adapter, unsigned count);
 
 /* Mistakes in the use of the interface the stack noticed (double submit, ...). */
 unsigned fake_usb_misuse(void);
