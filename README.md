@@ -19,8 +19,9 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > transports, on the Pi and on x86_64, where it also runs under an enforced
 > security policy. The USB transport is also tested against a simulated USB
 > stack and simulated adapters on the build host.
-> Not done yet: USB under the enforced security policy, and unplugging an
-> adapter while it is in use. See [Open points](#open-points).
+> An adapter can be unplugged and plugged back in while frames flow.
+> Not done yet: USB under the enforced security policy. See
+> [Open points](#open-points).
 
 ## How it works
 
@@ -304,7 +305,15 @@ version 2, 48 MHz CAN clock) wired to each other at 500 kbit/s:
 - the drivers start at boot, drop to a non-root user, and are restarted by
   the High Availability Manager after `kill -9`, with the adapter working
   again;
-- the CANopen demonstration (`CANOPEN_LISTEN=none`) passes over the wire.
+- the CANopen demonstration (`CANOPEN_LISTEN=none`) passes over the wire;
+- an adapter is pulled out and plugged back in, idle and with frames
+  flowing both ways: the driver reports the removal, the other driver is
+  not disturbed, and the adapter is configured again and carries traffic as
+  soon as it is back. On this stack the failed transfers are reported
+  first and the removal after them. While its adapter is away a driver
+  drops the frames written to it (counted, and logged once); the driver at
+  the other end of the wire, whose frames nobody acknowledges, reports
+  `EAGAIN` once its transmit slots are full.
 
 One thing the adapters did that the simulation did not: after a driver has
 used an adapter and stopped, the first control request of the next driver
@@ -319,11 +328,10 @@ plugged in again long after root was dropped.
 
 Still open:
 
-1. **USB hot-unplug with a real adapter.** The driver never reuses an URB
-   before the USB stack has returned it, and replaces one the stack keeps
-   after an unplug. Which of the two the real stack does, and in which order
-   it reports a removal and the cancelled transfers, is untested with an
-   adapter; the simulation covers both.
+1. **URBs the stack keeps.** The driver never reuses an URB before the USB
+   stack has returned it, and replaces one the stack keeps after an unplug.
+   Whether the real stack ever keeps one was not observed; the simulation
+   covers both cases.
 2. **USB under the security policy.** All USB memory is allocated at
    start-up, before root is dropped. On the virtual machine, with the policy
    generator, the start-up type needed one more ability (`channel_connect`
