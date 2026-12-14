@@ -23,6 +23,11 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
 > Not done yet: USB under the enforced security policy. See
 > [Open points](#open-points).
 
+To try it without hardware, [`image/`](image/README.md) builds a QNX virtual
+machine image with two drivers on a virtual bus, optionally with a security
+policy enforced. For a Raspberry Pi 5 with adapters, see
+[`image/rpi5`](image/rpi5/README.md).
+
 ## How it works
 
 ```
@@ -35,6 +40,7 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
  core.c                        mailboxes, MID filters, statistics
         │  transport interface
         ├── transport_gsusb.c     gs_usb over libusbdi → io-usb-otg → adapter
+        ├── transport_vbus.c      no hardware: a virtual bus between drivers
         └── transport_loopback.c  no hardware: sent frames are received back
 ```
 
@@ -42,9 +48,10 @@ It gives any QNX 8.0 target with a USB host port a CAN interface under
   work from the USB threads to the resource-manager thread, `libusbdi` as a
   client of `io-usb-otg`, `slog2` logging, security-policy type transition and
   dropping root after start-up.
-- **Loopback transport:** runs the whole driver on a virtual machine with no
-  adapter attached, so the resource manager and client API can be exercised
-  anywhere.
+- **Loopback and virtual bus transports:** run the whole driver on a virtual
+  machine with no adapter attached, so the resource manager and client API
+  can be exercised anywhere. The virtual bus joins several driver processes
+  with QNX message passing.
 
 ## Build
 
@@ -215,8 +222,8 @@ Two more files extend these rules:
 [`policy/can_gsusb_ham.secpol`](policy/can_gsusb_ham.secpol) for supervision
 by HAM and [`policy/can_gsusb_vbus.secpol`](policy/can_gsusb_vbus.secpol) for
 the virtual bus, where the run-time type gets its only rule: it may connect
-to other can-gsusb drivers. The USB transport will need a connection to the
-USB stack added once it has run on hardware.
+to other can-gsusb drivers. The rules the USB transport needs are not in
+these files yet; [Open points](#open-points) says what they are.
 
 [`image/`](image/README.md) builds a complete QNX image that starts the
 driver at boot, and includes a full system policy with which that image runs
